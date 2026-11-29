@@ -1903,11 +1903,11 @@ At 100 nodes publishing every 30 seconds, the broker handles about 400 messages 
 
 ### 1,000 Nodes
 
-At 1,000 nodes, the single Mosquitto instance may become a bottleneck. MQTT bridging between multiple brokers or switching to a clustered broker (EMQX, HiveMQ) becomes necessary.
+At 1,000 nodes, the single Mosquitto instance may become a bottleneck. MQTT bridging between multiple brokers or switching to a clustered broker such as EMQX (open source) becomes necessary.
 
 **Changes needed:**
-- Deploy EMQX or HiveMQ as a clustered MQTT broker (3 nodes minimum for high availability).
-- Move InfluxDB to dedicated hardware or use InfluxDB Cloud.
+- Deploy EMQX as a clustered MQTT broker (3 nodes minimum for high availability).
+- Move InfluxDB to dedicated hardware.
 - Place Telegraf behind a load balancer or run multiple Telegraf instances, each subscribing to a subset of topics.
 - Add a message queue (Kafka, NATS) between the broker and InfluxDB for buffering during write spikes.
 - Implement device fleet management: firmware versioning, staged rollouts, health dashboards per device.
@@ -1918,10 +1918,11 @@ At 1,000 nodes, the single Mosquitto instance may become a bottleneck. MQTT brid
 | Component | 3 Nodes | 100 Nodes | 1,000 Nodes |
 |-----------|---------|-----------|-------------|
 | Broker | Raspberry Pi (free) | Single VM (10 USD a month) | 3-node cluster (90 USD a month) |
-| InfluxDB | Same Pi | Dedicated VM (20 USD a month) | InfluxDB Cloud (100 USD a month or more) |
-| Grafana | Same Pi | Same VM | Grafana Cloud (50 USD a month) |
+| InfluxDB | Same Pi | Dedicated VM (20 USD a month) | Dedicated server (80 USD a month or more) |
+| Grafana | Same Pi | Same VM | Its own small VM (10 USD a month) |
 | Off-site copy (optional) | Second broker on a small VM, or a SiliconWit.io plan | A plan billed per device, or your own VM | Your own cluster, or an enterprise plan |
-| Total infra | about 0 USD a month | about 30 USD a month | 240 USD a month or more |
+| Total infra | about 0 USD a month | about 30 USD a month | 180 USD a month or more |
+| Hosted instead | SiliconWit.io free plan (3 devices) | A SiliconWit.io plan billed per device | An enterprise plan, with no servers to run |
 
 These are rough estimates. The same topic plan, Telegraf pipeline and Grafana queries work at each scale, with changes of configuration and no rewrite.
 

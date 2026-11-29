@@ -1324,7 +1324,7 @@ For simple "value above X" alerts, Grafana works well. For anything more complex
 
   <Card title="SiliconWit.io Alerts" icon="star">
     **Best for:** Quick setup, managed infrastructure, small to medium deployments.
-    No alert server of your own to maintain. Supports threshold, status, geofence, and inactivity alerts with email, SMS, and webhook notifications. Limited customization compared to a self-hosted engine.
+    No alert server of your own to maintain. Threshold, status, geofence and inactivity alerts, sent by email, push, SMS, Telegram, Slack, Discord or a signed webhook. Rules can also send a command to a device and wait for its reply. Less open than code you write yourself.
   </Card>
 
   <Card title="Grafana Alerting" icon="seti:config">
@@ -1338,9 +1338,9 @@ For simple "value above X" alerts, Grafana works well. For anything more complex
 | Criterion | Python Engine | Node-RED | SiliconWit.io | Grafana |
 |-----------|:---:|:---:|:---:|:---:|
 | Setup time | Slow | Medium | Fast | Medium |
-| Flexibility | High | Medium | Low | Low |
+| Flexibility | High | Medium | Medium | Low |
 | Real-time MQTT | Yes | Yes | Yes | No |
-| Hardware actuation | Manual | Built-in | Via webhooks | No |
+| Hardware actuation | Manual | Built-in | Built-in (rules send commands) | No |
 | Visual editor | No | Yes | Yes | Partial |
 | Maintenance burden | High | Medium | None | Medium |
 | Scalability | High | Medium | High | Medium |

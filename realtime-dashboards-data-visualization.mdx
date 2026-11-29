@@ -825,7 +825,7 @@ The TIG stack gives you full control, but it requires a Linux server, Docker, an
 
 ### How SiliconWit.io Works
 
-Your MQTT clients connect to SiliconWit.io's MQTT endpoint (or your own broker forwards to it through a bridge), and the service stores, charts and alerts on the readings. There is no Telegraf or InfluxDB to install. It works with any MQTT client, so the same devices can go back to your own stack.
+Each device connects to SiliconWit.io's MQTT endpoint with its own Device ID and Access Token, and the service stores, charts and alerts on the readings. There is no Telegraf or InfluxDB to install. It works with any MQTT client, so the same devices can go back to your own stack.
 
 | Feature | Self-Hosted TIG | SiliconWit.io |
 |---------|----------------|---------------|
@@ -833,10 +833,10 @@ Your MQTT clients connect to SiliconWit.io's MQTT endpoint (or your own broker f
 | Server required | Yes (Linux machine or RPi) | No |
 | Storage | You manage InfluxDB | Managed by the service |
 | Visualization | Grafana (full customization) | Built-in live charts, tables, reports |
-| Data export | Flux queries, CSV, API | CSV download, API queries, scheduled reports |
-| Alerts | You write the Grafana alert rules | Built-in threshold alerts |
+| Data export | Flux queries, CSV, API | CSV and JSON export, a read API |
+| Alerts | You write the Grafana alert rules | Threshold, status and silence alerts by email, push, SMS, Telegram, Slack, Discord or a signed webhook |
 | Cost | Your hardware and time | A plan billed per device |
-| Customization | Unlimited | Predefined panel types |
+| Customization | Unlimited | Set chart types, plus Ask AI and anomaly detection on the readings |
 | Maintenance | OS updates, backups, disk space | Done by the service |
 
 ### Viewing Data on SiliconWit.io
