@@ -499,6 +499,8 @@ class AlertEngine:
 <InArticleAd />
 
 
+These files show how each channel works inside, so you can build and change them yourself. Each needs its own account, keys and upkeep; [the section after them](#alerts-on-siliconwitio) shows the same channels run for you.
+
 Each file below has the same shape: settings at the top, then one function that builds the text and makes one network call. Every function takes `alert_data` (a dict with the alert details) and `message` (a ready text). The settings are placeholders. Read real ones from environment variables, as the Slack file does, and never save them in a file that others can read.
 
 ### Email via SMTP
@@ -804,12 +806,12 @@ The single message of the first test only starts the 30-second timer. The loop o
 
 **Check it.** Count the alerts, not just their presence. The loop sends 12 readings 5 seconds apart, so the timer starts at the first and the seventh (30 seconds later) fires the alert: one `ALERT` line about 30 seconds after the loop starts, then silence for the 5 minutes of cooldown, although five more readings are above the limit. Then publish `{"temperature": null}`: the engine must skip it and keep running. A second alert inside the cooldown, or an engine that stops, means the rule or the code is wrong.
 
-## Optional: Managed Alerts on SiliconWit.io
+## Alerts on SiliconWit.io
 
 <InArticleAd />
 
 
-This section is optional; the Python engine above and Node-RED below need no account. If you would rather not run your own alert engine, [SiliconWit.io](https://siliconwit.io), our monitoring service, runs the same kinds of rules (threshold, status, geofence, inactivity) and sends the notice by email, SMS or webhook, with cooldown periods, escalation and active hours. It takes readings from any MQTT client.
+The engine above is worth building once: you now know what a rule, a cooldown and a channel are. Keeping one running for a real site is a different job: a server that never sleeps, an SMS account, bot tokens, and someone to notice when the engine itself stops. [SiliconWit.io](https://siliconwit.io), our monitoring service, runs the same kinds of rules (threshold, status, geofence, inactivity) with cooldown periods, escalation and active hours, and sends the notice by email, SMS, Telegram, Slack, Discord, phone push or a signed webhook, with no channel code of your own. Your device publishes its readings as one JSON object to `d/<device id>/t` over TLS, as in the broker lesson, and the dashboard tells you when the device itself goes silent. The Python engine above and Node-RED below need no account, so this part is your choice.
 
 ### Setting Up a Threshold Alert on SiliconWit.io
 
@@ -820,7 +822,7 @@ This section is optional; the Python engine above and Node-RED below need no acc
 
 3. **Configure the trigger.** Select the data stream (e.g., `temperature`), set the operator to "greater than," and set the threshold to `35`. Set the sustained duration to 30 seconds.
 
-4. **Set notification channels.** Check the boxes for email and/or webhook. For webhooks, paste the URL of your Slack, Discord, or custom endpoint. SiliconWit.io will POST a JSON payload whenever the alert fires.
+4. **Set notification channels.** Choose who hears about it and how: email, SMS, Telegram, Slack, Discord, push to the phone app, or a webhook to your own system. A webhook receives a signed JSON payload whenever the alert fires, so your code can check that it came from SiliconWit.io.
 
 5. **Configure cooldown and active hours.** Set cooldown to 5 minutes so you do not get repeated notifications. Optionally restrict the alert to business hours if it is non-critical.
 
@@ -1382,14 +1384,14 @@ Build a Node-RED flow that monitors two sensors and controls two actuators.
 - Your exported Node-RED flow JSON
 - Debug sidebar output with messages on both paths
 
-### Exercise 3: Managed Alert Configuration (Optional)
+### Exercise 3: Alerts on SiliconWit.io
 
 This exercise needs a SiliconWit.io device; without one, build the same three rules in your Python engine or in Node-RED. Set up alerts on SiliconWit.io for your sensor data.
 
 **Requirements:**
 - Create a threshold alert for temperature (above 35 C, sustained 30 seconds, cooldown 5 minutes)
 - Create an inactivity alert (no data for 10 minutes)
-- Configure at least one webhook notification that posts to a Discord or Slack channel
+- Send the alert to at least two channels, for example SMS and Telegram, or email and a webhook
 - Test by publishing data above the threshold and by stopping your device to trigger inactivity
 
 **Deliverables:**
