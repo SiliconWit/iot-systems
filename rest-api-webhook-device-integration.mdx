@@ -1431,6 +1431,23 @@ When a client exceeds the limit, the server returns `429 Too Many Requests`. Wit
 }
 ```
 
+The limiter above counts requests by IP address (`get_remote_address`). Devices at one site usually reach the internet through one router, so the API sees one address for all of them: 150 nodes that fall back to HTTP every 30 s send 300 requests a minute from that address, and the ingest limit of 60 rejects most of them. Devices carry their own API key, so count by the key and use the address only for callers without one:
+
+```python title="Rate limits per API key"
+from auth import API_KEYS
+
+def limit_key():
+    auth = request.headers.get("Authorization", "")
+    key = auth[7:] if auth.startswith("Bearer ") else request.headers.get("X-API-Key", "")
+    # a known key gets its own count; an unknown key counts against its address
+    return key if key in API_KEYS else get_remote_address()
+
+limiter = Limiter(limit_key, app=app, default_limits=["100 per minute"],
+                  storage_uri="memory://")
+```
+
+A device that gets 429 should keep the reading and send it again after the `Retry-After` time.
+
 ### Pagination
 
 Pagination returns a long list in pages. The caller says where to start (`offset`) and how many items it wants (`limit`). The server never returns more than its own maximum, and says in `has_more` whether another page exists:
@@ -1556,13 +1573,174 @@ For this course, API keys are enough.
 <InArticleAd />
 
 
-1. **Register devices and read their history.** Start the Flask server, register three devices of different types (sensor, actuator, gateway), and send at least five readings for each. Query the history of one device with the `start` and `end` parameters. Write a Python script that calls the API and saves the result as a CSV file.
+The exercises use the Flask API and the webhook receiver of this lesson: a global limit of 100 requests a minute, 60 a minute on the ingest endpoint, pages of at most 200 items, and HMAC-SHA256 signatures sent as `sha256=<hex>`.
 
-2. **Forward webhook events to Discord.** Extend the webhook receiver so that a `threshold_exceeded` event with severity `critical` sends a message to a Discord channel through a Discord webhook URL. Send a test event and verify that the message appears. Add a `severity_filter` setting so that only events at or above a chosen severity are forwarded.
+### Exercise 1: 150 sensors behind one router
 
-3. **Combine an MQTT subscriber and a REST API.** Write one Python application that subscribes to MQTT topics with `paho-mqtt`, stores each message in SQLite, and serves the stored data through Flask. paho-mqtt runs its callbacks in a background thread, so open a new `sqlite3.connect()` inside each callback (SQLite raises a threading error if you share one connection). Publish from your ESP32, then query the API with curl.
+A greenhouse farm has 150 sensor nodes on one Wi-Fi network. They reach the internet through one router, so the API sees one IP address for all of them. One morning the broker stops, and every node falls back to HTTP POST every 30 s.
 
-4. **Replace a key without downtime.** Extend `auth.py` with endpoints to make a key (`POST /api/keys`), list active keys (`GET /api/keys`) and cancel a key (`DELETE /api/keys/{key_id}`). Give each key a creation time and an optional expiry date. Make a key, use it, cancel it, and confirm that the next request with it returns 401.
+```text title="Exercise 1: one address for 150 nodes"
+ 150 nodes ──► router ──► API limit
+ 2 a minute    one IP     60 a minute
+ each                     per IP
+```
+
+**Given:**
+- 150 nodes, one fallback POST every 30 s each
+- Ingest limit `60 per minute`, keyed by `get_remote_address`
+- A rejected POST returns 429; the fallback code returns `ESP_FAIL` and the reading is dropped
+
+**Find:** the POSTs a minute from the farm, the POSTs rejected a minute, the share of readings lost, and the POSTs a minute for each key if the limit is counted per API key instead.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **POSTs.** $150 \times 2 = 300$ a minute, all from one address. ✅
+
+2. **Rejected.** $300 - 60 = 240$ a minute. ✅
+
+3. **Lost.** $240 / 300 = 80$ percent of the readings, on the morning the fallback was built for. ✅
+
+4. **Per key.** Each node has its own API key and sends 2 a minute, far under 60. Count the limit per key, and keep the address only for callers without a key:
+
+   ```python
+   def limit_key():
+       auth = request.headers.get("Authorization", "")
+       key = auth[7:] if auth.startswith("Bearer ") else request.headers.get("X-API-Key", "")
+       # a known key gets its own count; an unknown key counts against its address
+       return key if key in API_KEYS else get_remote_address()
+
+   limiter = Limiter(limit_key, app=app, default_limits=["100 per minute"])
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="300" data-unit="POST/min" data-tol="0.5" data-label="POSTs a minute from the farm" /> <span data-check="240" data-unit="POST/min" data-tol="0.5" data-label="POSTs rejected a minute" /> <span data-check="80" data-unit="%" data-tol="0.5" data-label="Share of readings lost" /> <span data-check="2" data-unit="POST/min" data-tol="0.1" data-label="POSTs a minute for each key" /> A device that gets 429 should keep the reading and try again after the `Retry-After` time, not drop it. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: Asking every 10 seconds, or being told
+
+A pump-station operator runs 500 monitored pumps. Its maintenance app wants to know when a pump controller goes offline, which happens about 6 times a day across the fleet. The first design asks the API for the status of each pump every 10 s.
+
+```text title="Exercise 2: two designs"
+ polling:  app ──GET──► API   every 10 s × 500
+ webhook:  platform ──POST──► app   6 a day
+```
+
+**Given:**
+- 500 pumps, one status request each every 10 s
+- About 600 B for each request and answer together
+- The API's global limit: 100 requests a minute for each caller
+- Offline events: 6 a day; each is one webhook POST
+
+**Find:** the status requests a day, the data a day, how many times over the limit the app is, and the webhook POSTs a day.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Requests.** $500 \times 8{,}640 = 4{,}320{,}000$ a day. ✅
+
+2. **Data.** $4{,}320{,}000 \times 600$ B = 2.59 GB a day, almost all of it saying "nothing changed". ✅
+
+3. **The limit.** $500 \times 6 = 3{,}000$ requests a minute against 100: 30 times over, so most answers would be 429. ✅
+
+4. **The webhook.** 6 POSTs a day, each carrying the event the app wanted. The platform already watches every device's heartbeat, which is the job a lone controller cannot do: a dead controller cannot report that it is dead. ✅
+
+5. **Answer and check.** <span data-check="4320000" data-unit="requests/day" data-label="Status requests a day" /> <span data-check="2.59" data-unit="GB/day" data-label="Data a day" /> <span data-check="30" data-unit="times" data-tol="0.5" data-label="Times over the limit" /> <span data-check="6" data-unit="POST/day" data-tol="0.5" data-label="Webhook POSTs a day" /> Keep a slow poll (once an hour) as a check that the webhook path itself still works. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: Check a signature by hand
+
+A cold-chain platform sends `device_offline` events to your receiver. While you test, you compute the signature yourself to compare it with the header. The platform retries an event that gets no 2xx answer after waits of 1, 5, 25 and 125 minutes.
+
+```text title="Exercise 3: the header"
+ X-Webhook-Signature: sha256=<64 hex digits>
+                             0fa30fd3 ...
+```
+
+**Given:**
+- Secret: `whsec_test_2026`
+- Body, exactly these bytes: `{"event":"device_offline","device_id":"esp32-001","alert_id":"alert-001"}`
+- HMAC-SHA256 gives 32 bytes, written as hex
+- Retry waits: 1, 5, 25 and 125 minutes after each failed attempt
+
+**Find:** the number of hex digits in the signature, the first 32 bits of the signature (hex is fine), and the time of the last retry after the event, which sets the shortest age limit the receiver may use.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Length.** 32 bytes, two hex digits each: 64 digits after `sha256=`. ✅
+
+2. **The signature.**
+
+   ```python
+   import hmac, hashlib
+   body = b'{"event":"device_offline","device_id":"esp32-001","alert_id":"alert-001"}'
+   sig = hmac.new(b"whsec_test_2026", body, hashlib.sha256).hexdigest()
+   print(sig[:8])            # 0fa30fd3
+   ```
+
+   The first 32 bits are 0x0FA30FD3, 262,344,659 in decimal. One changed byte in the body (a space after a colon) gives a completely different value, so sign and check the raw bytes, never the JSON after it was parsed and written again. ✅
+
+3. **The last retry.** The attempts come at 0, 1, 6, 31 and 156 minutes. An age limit under 156 minutes would refuse a genuine late retry; 3 hours is safe, and the `alert_id` check stops repeats inside that time. ✅
+
+4. **Answer and check.** <span data-check="64" data-unit="digits" data-tol="0.5" data-label="Hex digits in the signature" /> <span data-check="262344659" data-tol="0.5" data-label="First 32 bits of the signature (hex is fine)" /> <span data-check="156" data-unit="min" data-tol="0.5" data-label="Time of the last retry" /> Compare with `hmac.compare_digest`, as the receiver does, so the time the comparison takes does not tell an attacker how many digits were right. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: Export a month of readings in pages
+
+An auditor asks for one month of readings of one cold room, logged every 10 s. A script reads them from the API in pages with `offset` and `limit`, as in the device listing of this lesson. SQLite must read and skip every row before the offset.
+
+```text title="Exercise 4: rows read for each page"
+ page 1    █ 200
+ page 2    ██ 400
+ page 3    ███ 600
+ ...
+ page 1296 ████████████ 259,200
+```
+
+**Given:**
+- 30 days of readings every 10 s
+- Page size: the API's maximum, 200
+- Global limit 100 requests a minute
+- The other choice: keyset pages, `WHERE ts > :last_ts ORDER BY ts LIMIT 200`, which read only the rows they return
+
+**Find:** the readings, the pages, the shortest time the export takes under the limit, the rows SQLite reads with offset pages, and the rows it reads with keyset pages.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Readings.** $30 \times 8{,}640 = 259{,}200$. ✅
+
+2. **Pages.** $259{,}200 / 200 = 1{,}296$. ✅
+
+3. **Time.** At 100 requests a minute: $1{,}296 / 100 = 12.96$ minutes. ✅
+
+4. **Offset pages.** Page $k$ reads $200\,k$ rows: $200 \times (1 + 2 + \dots + 1{,}296) = 200 \times 1{,}296 \times 1{,}297 / 2 = 168{,}091{,}200$ rows, 648.5 times the data. ✅
+
+5. **Keyset pages.** Each page starts at an index entry after the last time stamp it saw: 259,200 rows in all. Rows that arrive during the export also cannot shift a reading from one page to the next. ✅
+
+6. **Answer and check.** <span data-check="259200" data-unit="readings" data-tol="0.5" data-label="Readings" /> <span data-check="1296" data-unit="pages" data-tol="0.5" data-label="Pages" /> <span data-check="12.96" data-unit="min" data-label="Shortest export time" /> <span data-check="168091200" data-unit="rows" data-label="Rows read, offset pages" /> <span data-check="259200" data-unit="rows" data-tol="0.5" data-label="Rows read, keyset pages" /> For an audit, a CSV made once by the database (as in the data export of the dashboards lesson) is simpler still; pages suit an app that shows a screen at a time. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
