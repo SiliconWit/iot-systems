@@ -1740,7 +1740,7 @@ When the connection drops, the device can discard its readings or keep them. Kee
 
 ### Buffer Architecture
 
-The buffer is a circular array, like a notebook with a fixed number of lines: when the last line is full, writing continues on the first line over the oldest reading. So it holds the newest readings, and its size sets the outage it covers: 50 entries at one reading every 10 seconds is 500 seconds, a little over 8 minutes. After a reconnect the stored readings are published first, oldest first.
+The buffer is a circular array, like a notebook with a fixed number of lines: when the last line is full, writing continues on the first line over the oldest reading. So it holds the newest readings, and its size sets the outage it covers: the 50 entries of the Pico and STM32 listings, at one reading every 10 seconds, cover 500 seconds, a little over 8 minutes (the ESP32 keeps 100, about 17 minutes). After a reconnect the stored readings are published first, oldest first.
 
 In the listings, notice the store function, which writes one reading and moves the write position, and the flush function, which publishes the stored readings with a pause of 50 ms between them. The ESP32 and Pico versions keep the time of each measurement. The Pico flush publishes with QoS 0, so it is not confirmed.
 
@@ -1954,7 +1954,9 @@ void buffer_store(float temp, float hum, uint32_t ts)
     printf("Buffered reading (%u stored)\r\n", buffer_count);
 }
 
-uint16_t buffer_flush(void (*publish_fn)(float, float))
+/* publish_fn gets the age of the reading in seconds: the STM32 has no
+ * clock, so "timestamp" holds HAL_GetTick() at the time of the reading */
+uint16_t buffer_flush(void (*publish_fn)(float, float, uint32_t))
 {
     if (buffer_count == 0) return 0;
 
@@ -1965,7 +1967,8 @@ uint16_t buffer_flush(void (*publish_fn)(float, float))
     for (uint16_t i = 0; i < buffer_count; i++) {
         uint16_t idx = (start + i) % BUFFER_MAX_ENTRIES;
         if (buffer[idx].valid) {
-            publish_fn(buffer[idx].temperature, buffer[idx].humidity);
+            uint32_t age_s = (HAL_GetTick() - buffer[idx].timestamp) / 1000;
+            publish_fn(buffer[idx].temperature, buffer[idx].humidity, age_s);
             buffer[idx].valid = 0;
             flushed++;
             HAL_Delay(50);  /* Avoid flooding */
@@ -1978,6 +1981,8 @@ uint16_t buffer_flush(void (*publish_fn)(float, float))
     return flushed;
 }
 ```
+Call `buffer_store(temp, hum, HAL_GetTick())`. The STM32 telemetry carries `"ts": null`, so the server stamps each message when it arrives; a stored reading must therefore say how old it is. The publish function adds the age as `"age_s"`, and the server subtracts it from the arrival time. Without it, the 30 readings of a 5-minute outage arrive 50 ms apart and all get the moment of the flush.
+
 For power-cycle persistence on STM32, write the buffer to internal flash or an external EEPROM (AT24C256 over I2C). Internal flash writes require erasing a full sector first, so batch the writes and use a wear-leveling strategy if the device cycles power frequently.
 </TabItem>
 </Tabs>
@@ -2112,13 +2117,183 @@ Next, the lesson on [real-time dashboards](/education/iot-systems/realtime-dashb
 <InArticleAd />
 
 
-**Exercise 1: Add a third sensor type.** Connect a light sensor (BH1750 or LDR with ADC) to one of the boards. Add a `"light_lux"` field to the JSON payload and check that it appears in the `mosquitto_sub` output.
+The exercises use the firmware of this lesson: a reading every 10 s, the topic tree `factory/warehouse-a/<type>/<id>/...`, the reconnect delays of 1, 2, 4 ... 60 s with up to 25 percent jitter, and the offline buffers.
 
-**Exercise 2: Acknowledge commands.** When a device receives a command such as `set_interval`, let it publish an answer on a new `ack` subtopic (for example `factory/warehouse-a/esp32/esp32-001/ack`) with the command name, the new value and a success or failure status. Do this on all three boards.
+### Exercise 1: An offline buffer for a whole day
 
-**Exercise 3: Test the offline buffer.** Disconnect the Wi-Fi for 5 minutes while all three devices run. Reconnect, count the readings that each device sends from its buffer, and explain any that are missing. Try flush delays of 10 ms, 50 ms and 200 ms and observe whether the broker drops messages.
+A cold room's ESP32 logger loses Wi-Fi when the site router fails, and the router is sometimes only restarted the next morning. The quality team wants no hole in the temperature record for an outage of up to 24 hours, and the buffer must survive a power cut.
 
-**Exercise 4: Two destinations.** Change one client so that it connects to your own Mosquitto broker and to a second broker (another Mosquitto, or the SiliconWit.io MQTT endpoint) at the same time, with two client instances that reconnect independently. Record the extra RAM and processor use.
+```text title="Exercise 1: one buffered reading"
+ ┌─────────────┬──────────┬──────────┐
+ │ temperature │ humidity │ time     │
+ │ float, 4 B  │ float 4 B│ u32, 4 B │
+ └─────────────┴──────────┴──────────┘
+```
+
+**Given:**
+- The ESP32 buffer entry `buffered_reading_t`: two `float` and one `uint32_t`, no padding
+- The lesson's buffer: 100 entries; the readings come every 10 s
+- The NVS partition of the default partition table: 24,576 B, and the buffer must fit in less than all of it
+- The flush publishes one stored reading every 50 ms
+
+**Find:** the size of one entry, the time the 100-entry buffer covers, the bytes for 24 hours at 10 s, the bytes for 24 hours if the logger stores one average a minute while offline, and the flush time of that one-a-minute buffer.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **One entry.** $4 + 4 + 4 = 12$ B. ✅
+
+2. **The lesson's buffer.** $100 \times 10 = 1{,}000$ s, under 17 minutes, in $100 \times 12 = 1{,}200$ B. ✅
+
+3. **24 hours at 10 s.** $86{,}400 / 10 = 8{,}640$ entries, $8{,}640 \times 12 = 103{,}680$ B: four times the whole NVS partition. ✅
+
+4. **One average a minute.** While offline, average the six readings of each minute (and keep the highest, if a peak matters): 1,440 entries, $1{,}440 \times 12 = 17{,}280$ B, which fits. ✅
+
+5. **The change.**
+
+   ```c
+   #define BUFFER_MAX_ENTRIES 1440   /* 24 h at one entry a minute */
+   /* offline: add each reading to a sum, and once a minute store the mean */
+   ```
+
+   Writing a 17 kB blob to NVS each minute wears the flash; write it every 10 minutes, or keep only a counter in NVS and the entries in a LittleFS file. ✅
+
+6. **Flush time.** $1{,}440 \times 0.05 = 72$ s after the reconnect. The raw buffer would need 432 s. ✅
+
+7. **Answer and check.** <span data-check="12" data-unit="B" data-tol="0.5" data-label="Size of one entry" /> <span data-check="1000" data-unit="s" data-tol="0.5" data-label="Time the 100-entry buffer covers" /> <span data-check="103680" data-unit="B" data-tol="0.5" data-label="Bytes for 24 hours at 10 s" /> <span data-check="17280" data-unit="B" data-tol="0.5" data-label="Bytes for 24 hours at one a minute" /> <span data-check="72" data-unit="s" data-tol="0.5" data-label="Flush time" /> A cold room changes over minutes, so one value a minute keeps the record honest; a buffer that covers the longest outage you expect is worth more than one with every reading of the first 17 minutes. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: 300 devices after a broker restart
+
+A dairy runs 300 sensor nodes on one broker. An update stops the broker for 40 s, and every node loses its connection at the same moment. Each node uses the lesson's backoff: waits of 1, 2, 4, 8, 16, 32 and then 60 s, each with up to 25 percent jitter.
+
+```text title="Exercise 2: attempt times, no jitter"
+ broker down 0 to 40 s
+ attempts: 1  3  7  15  31 | 63  123 s
+                           ^ broker back at 40 s
+```
+
+**Given:**
+- Broker down from 0 to 40 s
+- Wait before attempt $n$: 1, 2, 4, 8, 16, 32, 60 s; the jitter adds 0 to 25 percent to each wait
+- The other choice: the ESP-IDF client's own reconnect, every 10 s with no jitter
+
+**Find:** the first attempt that finds the broker, the time it is made without jitter, the time the broker sits idle before the first node returns, the window over which the jitter spreads that attempt, and the mean rate of new connections in that window.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Attempt times.** The waits add up: 1, 3, 7, 15, 31, 63, 123 s after the failure. ✅
+
+2. **First success.** Attempts 1 to 5 fall while the broker is down. Attempt 6, at 63 s, is the first after 40 s. ✅
+
+3. **The idle time.** $63 - 40 = 23$ s with the broker back and no node connected. ✅
+
+4. **The jitter window.** Each wait grows by 0 to 25 percent, so attempt 6 comes between 63 s and $1.25 \times 63 = 78.75$ s, a window of 15.75 s. ✅
+
+5. **Connection rate.** $300 / 15.75 = 19$ new connections a second on average, against 300 in the same instant without jitter, each with its own TLS handshake. With the ESP-IDF reconnect every 10 s, all 300 nodes return together at the first try after 40 s: sooner, but as one burst. ✅
+
+6. **Answer and check.** <span data-check="6" data-tol="0.5" data-label="First attempt that finds the broker" /> <span data-check="63" data-unit="s" data-tol="0.5" data-label="Time of that attempt, no jitter" /> <span data-check="23" data-unit="s" data-tol="0.5" data-label="Idle time of the broker" /> <span data-check="15.75" data-unit="s" data-label="Jitter window" /> <span data-check="19" data-unit="per s" data-tol="0.5" data-label="Mean rate of new connections" /> The 23 s gap is the price of backoff; it is small next to an alert engine that waits minutes before it calls a node lost. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: Time stamps from a clock that drifts
+
+The ESP32 and Pico W loggers stamp each reading with the time from SNTP. The STM32 logger has no clock set: it sends `"ts": null` and the server stamps the time of arrival. A crystal is accurate to 20 ppm (parts per million). The quality team needs each time stamp correct to 1 s.
+
+```text title="Exercise 3: the error grows, SNTP resets it"
+ error, s
+ 1.0 ┤        ╱│        ╱│
+     │      ╱  │      ╱  │
+   0 ┼────╱────┴────╱────┴───
+     0       13.9      27.8 h
+```
+
+**Given:**
+- Clock error 20 ppm while no SNTP answer is received
+- A Wi-Fi outage of 3 days, readings buffered with their time stamps
+- On the STM32: a 5-minute outage buffers 30 readings, and the flush sends one every 50 ms
+
+**Find:** the drift a day, the error after the 3-day outage, the longest time between SNTP updates for 1 s, and how much time the 30 STM32 readings span on the server if the server stamps them on arrival.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Drift a day.** $20 \times 10^{-6} \times 86{,}400 = 1.73$ s. ✅
+
+2. **After 3 days.** $3 \times 1.73 = 5.18$ s. The order of the readings is right, but a reading stamped 14:02:00 may have been taken at 14:01:55. ✅
+
+3. **SNTP interval.** $1 / (20 \times 10^{-6}) = 50{,}000$ s, 13.9 hours. ESP-IDF updates every hour by default, so a working network keeps the error near 0.07 s. ✅
+
+4. **The STM32 flush.** The 30 readings arrive 50 ms apart and get the arrival time: $29 \times 0.05 = 1.45$ s for 5 minutes of readings. The record shows a flat line at the moment of the flush and a hole before it. ✅
+
+5. **The fix.** The STM32 stores `HAL_GetTick()` with each reading and, at the flush, sends how old the reading is. The server subtracts that age from the arrival time:
+
+   ```c
+   uint32_t age_s = (HAL_GetTick() - buffer[idx].timestamp) / 1000;
+   publish_fn(buffer[idx].temperature, buffer[idx].humidity, age_s);
+   /* payload: {"device_id":"stm32-001","ts":null,"age_s":240, ...} */
+   ```
+
+   The age is measured by the same crystal over at most minutes, so its error is a few milliseconds. ✅
+
+6. **Answer and check.** <span data-check="1.73" data-unit="s" data-label="Drift a day" /> <span data-check="5.18" data-unit="s" data-label="Error after 3 days" /> <span data-check="13.9" data-unit="h" data-label="Longest time between SNTP updates" /> <span data-check="1.45" data-unit="s" data-label="Time the 30 STM32 readings span" /> The server's own arrival time is still worth storing beside the device time: a large difference between them shows a clock that went wrong. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: What each message costs on the wire
+
+One ESP32 logger sends telemetry, alerts and command replies with the QoS levels of this lesson. The team wants to know where the bytes go before it moves 500 loggers to cellular.
+
+```text title="Exercise 4: packets for each QoS"
+ QoS 0  PUBLISH ──►
+ QoS 1  PUBLISH ──►   ◄── PUBACK
+ QoS 2  PUBLISH ──►   ◄── PUBREC
+        PUBREL  ──►   ◄── PUBCOMP
+```
+
+**Given:**
+- Telemetry, QoS 0, every 10 s: topic `factory/warehouse-a/esp32/esp32-001/telemetry` (45 characters), payload of the lesson 76 B
+- Alerts, QoS 1, 20 a day: topic `.../alerts` (42 characters), payload 98 B
+- Commands, QoS 2, 5 a day: topic `.../commands` (44 characters), payload 37 B
+- A QoS 1 or 2 PUBLISH carries a 2-byte packet ID; PUBACK, PUBREC, PUBREL and PUBCOMP are 4 B each
+- The shorter choice for telemetry: topic `d/esp32-001/t` (13 characters) and payload `{"ts":1710028800,"t":25.3,"h":60.1}` (35 B)
+
+**Find:** the bytes of one telemetry PUBLISH, the MQTT bytes a day of telemetry, of alerts and of commands, the bytes of one short telemetry PUBLISH, and the saving in percent.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **One telemetry PUBLISH.** The rest of the packet: $2 + 45 + 76 = 123$ B, under 128, so a 2-byte fixed header: 125 B. ✅
+
+2. **Telemetry a day.** $8{,}640 \times 125 = 1{,}080{,}000$ B. ✅
+
+3. **Alerts.** $2 + 42 + 2 + 98 = 144$, 3-byte header: 147 B, plus a 4-byte PUBACK: $20 \times 151 = 3{,}020$ B. ✅
+
+4. **Commands.** $2 + 44 + 2 + 37 = 85$, 2-byte header: 87 B, plus three 4-byte packets: $5 \times 99 = 495$ B. QoS 2 is four times the packets, on a message that comes five times a day. ✅
+
+5. **Short telemetry.** $2 + 13 + 35 = 50$, header 2: 52 B, a saving of $1 - 52/125 = 58.4$ percent. The device ID lives in the topic, so it can leave the payload. ✅
+
+6. **Answer and check.** <span data-check="125" data-unit="B" data-tol="0.5" data-label="One telemetry PUBLISH" /> <span data-check="1080000" data-unit="B" data-label="Telemetry bytes a day" /> <span data-check="3020" data-unit="B" data-tol="0.5" data-label="Alert bytes a day" /> <span data-check="495" data-unit="B" data-tol="0.5" data-label="Command bytes a day" /> <span data-check="52" data-unit="B" data-tol="0.5" data-label="One short telemetry PUBLISH" /> <span data-check="58.4" data-unit="%" data-label="Saving" /> Telemetry is 99.7 percent of the bytes, so the QoS of alerts and commands costs nothing worth saving; the telemetry topic and field names are what to shorten. On a cellular link each packet also carries 40 B of TCP and IP headers, which a reading every 10 s cannot avoid. ✅
+
+</Steps>
+
+</details>
 
 <IoTSystemsComments />
 
