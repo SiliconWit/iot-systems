@@ -314,6 +314,7 @@ Read this file in three parts:
 #include "esp_timer.h"
 #include "mqtt_client.h"
 #include "mqtt_handler.h"
+#include "offline_buffer.h"   /* buffer_store, buffer_flush: the offline buffering section */
 
 static const char *TAG = "mqtt";
 static esp_mqtt_client_handle_t client = NULL;
@@ -477,16 +478,35 @@ bool mqtt_is_connected(void)
     return mqtt_connected;
 }
 
+/* a stored reading, sent after a reconnect with the time it was measured (0 = not known yet).
+ * QoS 1, so the broker confirms each one before the backlog is cleared */
+static void mqtt_publish_stored(float temperature, float humidity, uint32_t ts)
+{
+    char tsj[16] = "null";
+    if (ts > 1700000000) {
+        snprintf(tsj, sizeof(tsj), "%lu", (unsigned long)ts);
+    }
+    char payload[256];
+    snprintf(payload, sizeof(payload),
+        "{\"device_id\":\"%s\",\"ts\":%s,\"temperature\":%.1f,\"humidity\":%.1f}",
+        DEVICE_ID, tsj, temperature, humidity);
+    esp_mqtt_client_publish(client, TOPIC_TELEMETRY, payload, 0, 1, 0);
+}
+
 void mqtt_publish_telemetry(float temperature, float humidity)
 {
+    time_t now;
+    time(&now);
+
     if (!mqtt_connected) {
-        ESP_LOGW(TAG, "Not connected, buffering telemetry");
-        /* Buffer logic covered in the offline buffering section below */
+        /* keep it, with the time it was measured; it is sent when the link is back */
+        buffer_store(temperature, humidity, now > 1700000000 ? (uint32_t)now : 0);
+        ESP_LOGW(TAG, "Not connected, reading buffered");
         return;
     }
 
-    time_t now;
-    time(&now);
+    /* the backlog first, oldest first, so the history arrives in order */
+    buffer_flush(mqtt_publish_stored);
 
     /* Until SNTP has set the clock, time() counts from 1970 at power-on:
      * send null ("not known"), not a false date */
