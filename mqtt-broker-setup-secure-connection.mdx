@@ -1260,13 +1260,165 @@ A step that succeeds where it should fail is a door still open. Repeat the four 
 <InArticleAd />
 
 
-1. **Set up a multi-user broker with ACLs.** Create a Mosquitto broker with four users: `sensor_a`, `sensor_b`, `dashboard`, and `admin`. Configure ACLs so that `sensor_a` can only publish to `sensors/a/#` and subscribe to `commands/a/#`, `sensor_b` can only publish to `sensors/b/#` and subscribe to `commands/b/#`, `dashboard` can read all sensor topics but cannot publish, and `admin` has full read/write access to all topics. Test every permission boundary: verify that `sensor_a` cannot publish to `sensors/b/temperature`, that `dashboard` cannot publish at all, and that `admin` can do everything. Use pattern-based ACL rules with `%u` so a single rule covers both sensors.
+The exercises use the broker configuration of this lesson: `max_connections 100`, `max_inflight_messages 20` and `max_queued_messages 1000`. Every TCP packet carries 40 bytes of IP and TCP headers, a month is 30 days and 1 MB is 1,000,000 bytes.
 
-2. **Generate certificates and enable TLS.** Follow the OpenSSL steps in this lesson to generate your own CA certificate, server certificate, and server key. Configure Mosquitto to listen on port 8883 with TLS. Test the connection using `mosquitto_pub` and `mosquitto_sub` with the `--cafile` flag. Then intentionally break something (use the wrong CA file, use an expired certificate, use a mismatched hostname) and observe the error messages in both the client output and the Mosquitto log. Document each error and its cause.
+### Exercise 1: One broker for 80 cold rooms
 
-3. **Configure a bridge to a remote broker.** Run a second Mosquitto (on another machine, or in Docker on another port) with its own user, or, if you have one, use a device on [siliconwit.io](https://siliconwit.io) and its `d/{device_id}/t` topic. Configure a Mosquitto bridge that forwards one local topic, `sensors/node01/temperature`, to one remote topic. Publish test messages locally and verify with `mosquitto_sub` on the remote broker (or on the device page) that they arrive. Then disconnect your internet connection for 30 seconds while continuing to publish locally. Reconnect and verify that the queued messages arrive at the cloud (this tests `cleansession false` on the bridge). Measure the delay between reconnection and message delivery.
+A food distributor has 80 cold rooms in one warehouse. Each room's logger publishes three messages every 15 s: air temperature, door state and compressor state. Three services and two dashboards subscribe. The bridge forwards only the temperatures off site.
 
-4. **Deploy Mosquitto in Docker with persistence testing.** Set up the Docker deployment described in this lesson. Publish 10 retained messages to different topics. Stop the container with `docker compose down`, then start it again. Subscribe to the retained topics and verify all 10 messages survived the restart (this tests that the persistence volume mount works correctly). Then run a load test: use a bash loop to publish 1000 messages as fast as possible and check `$SYS/broker/messages/received` to confirm all 1000 arrived. Record the messages-per-second rate.
+```text title="Exercise 1: who receives what"
+ 80 loggers ──► broker ──► Telegraf (all)
+                       ──► Node-RED (all)
+                       ──► alert engine (temp)
+                       ──► bridge (temp)
+```
+
+**Given:**
+- 80 loggers, 3 messages every 15 s each
+- Subscribers: Telegraf and Node-RED take every message; the alert engine and the bridge take only the temperature messages; the two dashboards read from the database, not from the broker
+- Clients on the listener: the 80 loggers, the three services and the two dashboards (the bridge connects outward and does not count against `max_connections`)
+
+**Find:** the messages the broker receives a second, the messages it sends a second, the values `$SYS/broker/load/messages/received/1min` and `.../sent/1min` should show, and the largest number of cold rooms the listener accepts.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Received.** $80 \times 3 / 15 = 16$ messages a second. ✅
+
+2. **Sent.** Telegraf and Node-RED: 16 each. Temperatures are a third of the messages, $16 / 3 = 5.33$ a second, to the alert engine and to the bridge. In all $16 + 16 + 5.33 + 5.33 = 42.67$ messages a second. ✅
+
+3. **The `$SYS` values.** Per minute: $16 \times 60 = 960$ received and $42.67 \times 60 = 2{,}560$ sent. If `received/1min` shows less than 960, a logger is silent; that is a cheap health check for the whole warehouse. ✅
+
+4. **Connections.** $80 + 3 + 2 = 85$ of the 100 allowed. Without the five other clients, $100 - 5 = 95$ loggers fit. The 96th logger is refused and the log shows a connection refused; raise `max_connections` (and the open-file limit of the service) before the warehouse grows. ✅
+
+5. **Answer and check.** <span data-check="16" data-unit="msg/s" data-tol="0.5" data-label="Messages received a second" /> <span data-check="42.67" data-unit="msg/s" data-label="Messages sent a second" /> <span data-check="2560" data-unit="msg/min" data-label="sent/1min value" /> <span data-check="95" data-unit="rooms" data-tol="0.5" data-label="Largest number of cold rooms" /> A Raspberry Pi with Mosquitto passes tens of thousands of small messages a second, so 59 messages a second in and out is light; the connection limit is reached long before the processor is. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: The bridge during a 6-hour outage
+
+A packhouse runs a local broker that bridges 40 sensor readings to an off-site broker with `cleansession false` and QoS 1. The internet link fails for 6 hours one night. The local dashboards keep working, but the off-site record must have no hole.
+
+```text title="Exercise 2: the bridge queue"
+ messages
+  28,800 ┤                 ╱ offered
+         │           ╱
+         │     ╱
+   1,000 ┤──────────────── kept
+       0 ┼──────────────────
+         0       3        6 h
+```
+
+**Given:**
+- 40 sensors, one message each every 30 s, each forwarded by the bridge
+- `max_queued_messages 1000`; a queued message takes about 250 B of memory
+- After the link returns: `max_inflight_messages 20`, round trip to the remote broker 150 ms
+- The other choice: one JSON message a minute that holds all 40 readings
+
+**Find:** the time until the queue is full, the messages lost in 6 hours, the memory needed to queue all of them, the time to send them after the link returns, and the messages queued with one combined message a minute.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Rate.** $40 / 30 = 1.33$ messages a second go to the bridge. ✅
+
+2. **Full.** $1{,}000 / 1.33 = 750$ s, 12.5 minutes into the outage. ✅
+
+3. **Lost.** In 6 hours, $1.33 \times 21{,}600 = 28{,}800$ messages are offered; 1,000 are kept and 27,800 are dropped. ✅
+
+4. **Memory to keep them all.** $28{,}800 \times 250 = 7.2$ MB. A Raspberry Pi has that, so `max_queued_messages 30000` is a fair setting; with persistence on, the queue also survives a restart of the broker. ✅
+
+5. **Sending them.** At most 20 messages wait for an acknowledgement at once, and each waits 150 ms: $20 / 0.15 = 133$ messages a second, so $28{,}800 / 133 = 216$ s, about 3.6 minutes. ✅
+
+6. **The combined message.** One message a minute: $6 \times 60 = 360$ messages in 6 hours, well inside the default limit of 1,000. ✅
+
+7. **Answer and check.** <span data-check="12.5" data-unit="min" data-label="Time until the queue is full" /> <span data-check="27800" data-unit="messages" data-tol="0.5" data-label="Messages lost in 6 hours" /> <span data-check="7.2" data-unit="MB" data-label="Memory to queue all of them" /> <span data-check="216" data-unit="s" data-label="Time to send them" /> <span data-check="360" data-unit="messages" data-tol="0.5" data-label="Combined messages in 6 hours" /> Fewer, larger messages also cost fewer packets on the link. Either way, the local broker keeps the site running; the bridge only decides whether the off-site record has a hole. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: What TLS costs a sleeping logger
+
+A cold-chain logger in each of 150 delivery trucks wakes every 10 minutes, connects to the broker on port 8883, publishes one reading and sleeps again. Each SIM is billed at USD 0.10 a MB. The firmware can do a full TLS handshake each time, or resume the last TLS session with a session ticket.
+
+```text title="Exercise 3: one wake, full handshake"
+ TCP open/close   280 B
+ TLS handshake  5,400 B   (certificates)
+ MQTT packets     249 B   (reading 153)
+ TLS records      116 B
+ TCP headers      160 B
+```
+
+**Given:**
+- TCP open and close: 7 packets of 40 B
+- Full TLS handshake 5,400 B (the server's certificate chain is about half of it); a resumed handshake 420 B
+- MQTT: CONNECT 90 B, CONNACK 4 B, PUBLISH 153 B, DISCONNECT 2 B; each goes in its own TLS record (29 B of overhead) and its own TCP packet (40 B)
+
+**Find:** the bytes of one wake with a full handshake and with a resumed one, the MB a month for each truck in both cases, and the fleet bill a month in both cases.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **MQTT bytes.** $90 + 4 + 153 + 2 = 249$ B; TLS records $4 \times 29 = 116$ B; TCP headers $4 \times 40 = 160$ B. ✅
+
+2. **Full handshake.** $280 + 5{,}400 + 249 + 116 + 160 = 6{,}205$ B. The 153-byte reading is 2.5 percent of it. ✅
+
+3. **Resumed.** $280 + 420 + 249 + 116 + 160 = 1{,}225$ B. ✅
+
+4. **A month.** $30 \times 24 \times 6 = 4{,}320$ wakes: $4{,}320 \times 6{,}205 = 26.81$ MB with full handshakes, $4{,}320 \times 1{,}225 = 5.29$ MB resumed. ✅
+
+5. **The bill.** 150 trucks at USD 0.10 a MB: USD 402.08 a month with full handshakes, USD 79.38 resumed. ✅
+
+6. **Answer and check.** <span data-check="6205" data-unit="B" data-tol="0.5" data-label="Bytes of one wake, full handshake" /> <span data-check="1225" data-unit="B" data-tol="0.5" data-label="Bytes of one wake, resumed" /> <span data-check="26.81" data-unit="MB" data-label="MB a month, full handshake" /> <span data-check="402.08" data-unit="USD" data-label="Fleet bill, full handshake" /> <span data-check="79.38" data-unit="USD" data-label="Fleet bill, resumed" /> Encryption is not the cost: the record overhead is only 116 B. The handshake is. Resume the session, or wake less often and send several readings at once; never drop TLS to save money. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: How fast the operator learns that a pump died
+
+A booster pump controller publishes its pressure every 10 s and registers a last will: `"offline"`, retained, on its status topic. The alert engine waits 15 s to confirm a state before it acts, and the SMS gateway takes 5 s. The water company wants the operator's SMS within 60 s of a power loss.
+
+```text title="Exercise 4: from power loss to SMS"
+ last packet  power lost     will      SMS
+ ──┬──────────┬───────────────┬────┬───┬──►
+  −10 s       0              35-45 +15 +5
+```
+
+**Given:**
+- Keep-alive 30 s; the broker publishes the will 1.5 keep-alives after the last packet it received
+- The controller publishes every 10 s, so the last packet arrives up to 10 s before the power fails
+- Confirmation 15 s, SMS 5 s
+
+**Find:** the earliest and the latest time from the power loss to the SMS, and the longest keep-alive that meets 60 s.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **The will.** The broker waits $1.5 \times 30 = 45$ s after the last packet. That packet came 0 to 10 s before the power loss, so the will appears 35 to 45 s after it. ✅
+
+2. **Earliest SMS.** $35 + 15 + 5 = 55$ s. ✅
+
+3. **Latest SMS.** $45 + 15 + 5 = 65$ s, 5 s too late. ✅
+
+4. **Keep-alive.** The latest case needs $1.5\,K + 20 \le 60$, so $K \le 26.7$ s; use 25 s. The publishes every 10 s keep the link alive, so the shorter keep-alive adds no ping at all, and the latest SMS then goes at $1.5 \times 25 + 20 = 57.5$ s. ✅
+
+5. **Answer and check.** <span data-check="55" data-unit="s" data-tol="0.5" data-label="Earliest SMS after the power loss" /> <span data-check="65" data-unit="s" data-tol="0.5" data-label="Latest SMS after the power loss" /> <span data-check="26.7" data-unit="s" data-label="Longest keep-alive for 60 s" /> The pump's own protection never waits for this chain: a dry-run or overpressure trip runs in the controller. The will exists for what the controller cannot do once it is dead, which is to tell someone. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
