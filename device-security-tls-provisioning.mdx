@@ -927,7 +927,10 @@ In factory provisioning, each device receives its unique certificate and private
    #include "nvs_flash.h"
    #include "nvs.h"
 
-   static char ca_cert_buf[2048];
+   /* nvs_get_str needs room for the text and its end byte. The 4096-bit
+    * root of this lesson is about 2,017 B as PEM, and a root with a longer
+    * name passes 2,048; 4,000 B is the largest NVS string */
+   static char ca_cert_buf[4000];
    static char client_cert_buf[2048];
    static char client_key_buf[1024];
 
@@ -1435,54 +1438,168 @@ Use this checklist before deploying any IoT system to production. Each item maps
 <InArticleAd />
 
 
-### Exercise 1: Build a Complete mTLS Setup
+The exercises use the certificate authority of this lesson: an RSA-4096 Root CA valid for 3,650 days, an RSA-2048 Intermediate CA valid for 1,825 days, RSA-2048 broker and ECDSA P-256 device certificates valid for 365 days, renewed 30 days before they expire. The certificate sizes below were measured on certificates made with the lesson's own commands.
 
-Set up the full mutual TLS pipeline from scratch:
+### Exercise 1: A signed update for 400 pump controllers
 
-1. Generate a Root CA, Intermediate CA, server certificate, and two device certificates using the OpenSSL commands from this lesson.
-2. Configure Mosquitto with `require_certificate true` and `use_identity_as_username true`.
-3. Test with `mosquitto_pub` and `mosquitto_sub` using the device certificates.
-4. Verify that a connection without a client certificate is rejected.
-5. Verify that a connection with a certificate signed by a different CA is rejected.
-6. Write ACL rules so each device can only publish to its own topic subtree, then test that `sensor-001` cannot publish to `devices/sensor-002/telemetry`.
+A water company runs 400 ESP32 pump controllers on LTE-M at USD 0.10 a MB. A new firmware version fixes a fault in the dry-run trip. The image is signed, as in this lesson, and goes to a second OTA slot so that a failed update leaves the old firmware running.
 
-**Deliverable:** A test log with accepted and rejected connections.
+```text title="Exercise 1: the flash, 4 MB"
+ 0x10000  ┌─────────────┐
+          │ ota_0       │ running
+ 0x200000 ├─────────────┤
+          │ ota_1       │ new image
+ 0x3F0000 └─────────────┘
+```
 
-### Exercise 2: ESP32 mTLS Sensor Node
+**Given:**
+- Full image 1,200,000 B; a compressed delta from the running version 180,000 B
+- 10 percent of downloads fail halfway and start again from the beginning
+- Effective LTE-M speed 100 kbit/s
+- Two equal OTA slots fill the flash from 0x10000 to 0x3F0000
+- A first wave goes to 5 percent of the fleet, which runs a week before the rest
 
-Flash the ESP32 mTLS firmware from this lesson and connect to your Mosquitto broker:
+**Find:** the fleet data and cost of one update with the full image and with the delta, the download time of the full image, the size of one OTA slot (hex is fine), and the bytes the image can still grow.
 
-1. Embed the CA certificate, device certificate, and device key in the firmware.
-2. Publish temperature and humidity readings every 60 seconds to `devices/<device-id>/telemetry/environment`.
-3. Subscribe to `devices/<device-id>/commands/#` and implement a command that changes the publish interval.
-4. Verify in the Mosquitto log that the device authenticated with its certificate CN.
-5. Try connecting with an expired certificate (generate one with `-days 1` and wait, or set your system clock forward). Confirm the connection is rejected.
+<details>
+<summary>**Solution**</summary>
 
-**Deliverable:** Serial monitor output of the mTLS connection, and the Mosquitto log lines that name the certificate.
+<Steps>
 
-### Exercise 3: First-Boot Provisioning System
+1. **Expected bytes.** A failed download wastes half an image: $1 + 0.10 \times 0.5 = 1.05$ images on average. ✅
 
-Build a minimal provisioning system:
+2. **Full image.** $400 \times 1.2 \times 1.05 = 504$ MB, USD 50.40 for the fleet. ✅
 
-1. Run the Python provisioning server from this lesson.
-2. Generate three provisioning tokens using the `/generate-token` endpoint.
-3. Write ESP32 firmware that, on first boot, generates a key pair, creates a CSR, sends it to the provisioning server with the token, and stores the returned certificate in NVS.
-4. On subsequent boots, the firmware should skip provisioning and connect directly with the stored certificate.
-5. Verify that using the same token twice is rejected, and that a token sent with a CSR for another name (for example `CN=admin`) gets 403.
-6. Verify that provisioned devices can connect to Mosquitto with mTLS.
+3. **Delta.** $400 \times 0.18 \times 1.05 = 75.6$ MB, USD 7.56. Resuming a failed download from where it stopped (an HTTP `Range` request) removes the 5 percent too. ✅
 
-**Deliverable:** Three provisioned devices that Mosquitto accepts, and a short description of the flow.
+4. **Time.** $1{,}200{,}000 \times 8 / 100{,}000 = 96$ s for the full image, 14.4 s for the delta. The pump keeps running from the old firmware the whole time. ✅
 
-### Exercise 4: Security Audit
+5. **Slot size.** $(\text{0x3F0000} - \text{0x10000}) / 2 = \text{0x1F0000} = 2{,}031{,}616$ B. The image can grow by $2{,}031{,}616 - 1{,}200{,}000 = 831{,}616$ B, 69 percent. ✅
 
-Audit the IoT setup you built in this course (broker, dashboard, Node-RED, ESP32 clients) against the security checklist in this lesson:
+6. **The first wave.** $0.05 \times 400 = 20$ controllers. If one of them fails to report after the update, the cloud sees it before the other 380 receive the image; that comparison across the fleet is a job no single controller can do. ✅
 
-1. Go through every item in the checklist and mark it as pass, fail, or not applicable.
-2. For each failing item, write a one-paragraph remediation plan with specific steps.
-3. Implement at least three of the remediation steps.
-4. Re-audit after remediation and document the improvement.
+7. **Answer and check.** <span data-check="504" data-unit="MB" data-label="Fleet data, full image" /> <span data-check="50.4" data-unit="USD" data-label="Cost, full image" /> <span data-check="7.56" data-unit="USD" data-label="Cost, delta" /> <span data-check="96" data-unit="s" data-tol="0.5" data-label="Download time, full image" /> <span data-check="2031616" data-unit="B" data-tol="0.5" data-label="Size of one OTA slot (hex is fine)" /> <span data-check="831616" data-unit="B" data-tol="0.5" data-label="Bytes the image can still grow" /> The trip itself runs in the controller before and after the update; only the code that decides it changes, and only after the signature checks. ✅
 
-**Deliverable:** The checklist before and after, with evidence of each repair.
+</Steps>
+
+</details>
+
+### Exercise 2: The dates that decide when devices stop connecting
+
+A company made its Root CA and Intermediate CA on 10 January 2026, and provisioned a batch of 2,000 cold-room loggers on 1 March 2026. Every logger trusts the root, which is stored in its NVS partition.
+
+```text title="Exercise 2: four lifetimes"
+ root          ├────────── 3,650 days ──────────┤
+ intermediate  ├───── 1,825 days ─────┤
+ device         ├─ 365 ─┤ renew 30 days before
+```
+
+**Given:**
+- Root: 3,650 days; intermediate: 1,825 days; device: 365 days; all from the dates above
+- Renewal starts 30 days before a device certificate expires and needs the old certificate still valid
+- A certificate must not outlive the certificate that signed it
+
+**Find:** the days from provisioning to the batch's renewal, the last day after 10 January 2026 on which the intermediate can still sign a full 365-day certificate, and the longest time a logger can be switched off just before its renewal date and still renew by itself.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Device expiry.** 1 March 2026 + 365 days = 1 March 2027. ✅
+
+2. **Renewal.** 30 days earlier: 30 January 2027, day 335 after provisioning. All 2,000 loggers ask on the same day; add a random 0 to 10 days to each threshold, so the provisioning server sees about 200 a day. ✅
+
+3. **The intermediate.** It expires 10 January 2026 + 1,825 days = 9 January 2031. A 365-day certificate signed after 9 January 2030 would outlive it, so a new intermediate must be signing by day 1,460. ✅
+
+4. **The root.** It expires 8 January 2036. Every logger must hold the new root (next to the old one) a year before that, and that update goes out by OTA, signed with the old key. ✅
+
+5. **Switched off.** A logger off from its renewal day can still renew within the 30 days that remain. A logger kept on a shelf longer than that must be provisioned again by hand. ✅
+
+6. **Answer and check.** <span data-check="335" data-unit="days" data-tol="0.5" data-label="Days from provisioning to renewal" /> <span data-check="1460" data-unit="days" data-tol="0.5" data-label="Last day the intermediate can sign a full certificate" /> <span data-check="30" data-unit="days" data-tol="0.5" data-label="Longest time switched off" /> Put these dates in the same monitoring that watches the loggers: an alert 60 days before each CA date costs nothing and prevents a fleet that stops connecting on one morning. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: Will the certificates fit the buffers?
+
+The factory provisioning code of this lesson reads the root certificate from NVS into `ca_cert_buf[2048]`. `nvs_get_str` needs room for the text and its end byte, or it returns an error and the logger never connects. A water utility wants its own root, with a longer name.
+
+```text title="Exercise 3: PEM sizes, measured"
+ root, SiliconWit name     2,017 B
+ root, utility name        2,130 B
+ root, ECDSA P-256           904 B
+ buffer                    2,048 B
+```
+
+**Given:**
+- The lesson's RSA-4096 root as PEM: 2,017 B
+- The same key with the subject `/C=KE/ST=Kisumu/O=Lake Basin Water Services/OU=Operations IoT/CN=Lake Basin Water Services IoT Root CA`: 2,130 B
+- An ECDSA P-256 root with that subject: 904 B
+- In each full handshake the broker sends its certificate (925 B as DER) and the intermediate (1,154 B), and the logger sends its own (682 B)
+
+**Find:** the spare bytes in the buffer with the lesson's root, the bytes by which the utility's root is too long, and the certificate bytes in each full handshake.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **The lesson's root.** $2{,}017 + 1 = 2{,}018$ B, so $2{,}048 - 2{,}018 = 30$ B spare. It works, by 30 bytes. ✅
+
+2. **The utility's root.** $2{,}130 + 1 = 2{,}131$ B, $2{,}131 - 2{,}048 = 83$ B too long. `nvs_get_str` returns `ESP_ERR_NVS_INVALID_LENGTH`, and every logger of the batch fails at its first boot. ✅
+
+3. **The fix.** An NVS string can hold up to 4,000 B:
+
+   ```c
+   static char ca_cert_buf[4000];   /* the largest NVS string */
+   ```
+
+   An ECDSA P-256 root (904 B) also fits the old buffer with room to spare, and makes the root's signatures faster to check. ✅
+
+4. **On the wire.** $925 + 1{,}154 + 682 = 2{,}761$ B of certificates in each full handshake, about half of the 5,400 B that a sleeping logger pays each time it connects without resuming the session. ✅
+
+5. **Answer and check.** <span data-check="30" data-unit="B" data-tol="0.5" data-label="Spare bytes with the lesson's root" /> <span data-check="83" data-unit="B" data-tol="0.5" data-label="Bytes the utility's root is too long" /> <span data-check="2761" data-unit="B" data-tol="0.5" data-label="Certificate bytes in a full handshake" /> Test provisioning with the customer's real root before the batch is flashed, not with your own. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: How long a stolen token lasts
+
+The first-boot provisioning server of this lesson makes each token with `secrets.token_urlsafe(32)` and accepts it once. The API keys of the REST lesson are `swk_` plus `secrets.token_hex(24)`. An attacker who has the provisioning address tries to guess a token.
+
+```text title="Exercise 4: what a guess must match"
+ token_urlsafe(32): 32 random bytes, 43 characters
+ token_hex(24):     24 random bytes, 48 hex digits
+```
+
+**Given:**
+- `token_urlsafe(32)`: 32 random bytes; `token_hex(24)`: 24 random bytes
+- A very fast attacker: $10^{9}$ guesses a second, every second of the year
+- The provisioning endpoint answers at most 100 requests a minute for each address
+
+**Find:** the bits of randomness in each, the characters of the URL-safe token, and the years (as a power of ten) for the fast attacker to search half of the 24-byte key space.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Bits.** $32 \times 8 = 256$ bits for the token, $24 \times 8 = 192$ bits for the API key. ✅
+
+2. **Characters.** Base64 writes 6 bits a character: $\lceil 256 / 6 \rceil = 43$ characters. The hex key writes 4 bits a character, 48 digits. ✅
+
+3. **Guessing the key.** Half of $2^{192}$ is $3.1 \times 10^{57}$ guesses; a year has $3.15 \times 10^{7}$ s; $3.1 \times 10^{57} / (10^{9} \times 3.15 \times 10^{7}) = 10^{41.0}$ years. The rate limit of 100 a minute makes it longer still. ✅
+
+4. **What does break them.** A token copied from a log, a key printed on the box, a firmware image with the key inside it. A token used once and a key that can be cancelled limit what one leak costs; their length is not the weak point. ✅
+
+5. **Answer and check.** <span data-check="256" data-unit="bits" data-tol="0.5" data-label="Bits in the provisioning token" /> <span data-check="192" data-unit="bits" data-tol="0.5" data-label="Bits in the API key" /> <span data-check="43" data-unit="characters" data-tol="0.5" data-label="Characters of the URL-safe token" /> <span data-check="41" data-tol="0.1" data-label="Years to search half the key space (power of ten)" /> Never write a token or key to a log line, even at debug level. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
