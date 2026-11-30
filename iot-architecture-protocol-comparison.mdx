@@ -1466,13 +1466,185 @@ A table of numbers is a result only when you know it is right.
 <InArticleAd />
 
 
-1. **Add MQTT QoS 1 to the benchmark.** PubSubClient can publish only at QoS 0 (the third argument of `mqttClient.publish(topic, payload, true)` sets the retained flag, not the QoS), so change the MQTT bench function to a client library that can publish at QoS 1, such as the ESP-IDF `esp-mqtt` client. QoS 1 requires a PUBACK from the broker before the publish is considered complete. Measure how the RTT changes compared to QoS 0. Then try QoS 2 (exactly once) if your client library supports it. Document the latency increase at each QoS level and explain why.
+The exercises use the lesson's own sizes: a 120-byte JSON reading on a 28-character topic, and about 350 bytes of HTTP headers for each request and answer. Every TCP packet also carries 40 bytes of IP and TCP headers. A month is 30 days, and 1 MB is 1,000,000 bytes.
 
-2. **Implement CoAP Observe.** Instead of repeatedly sending POST requests, modify the CoAP implementation to support the Observe option (option number 6). Register an observer from a Python client using `aiocoap-client observe coap://[esp32-ip]:5683/sensor/bme280`, and have the ESP32 act as a CoAP server that pushes new readings to all registered observers whenever the sensor data changes by more than 0.5 degrees. Compare the bandwidth usage of observe-based push versus repeated POST requests over a 10-minute window.
+### Exercise 1: The cellular bill of 200 tank monitors
 
-3. **Measure actual power consumption.** Connect a current sense resistor (0.1 ohm) in series with the ESP32's power supply and use an oscilloscope or a dedicated power analyzer (like the Nordic PPK2 or an INA219 breakout) to measure the current draw during each protocol's send cycle. Record the current profile for: (a) MQTT publish on an existing connection, (b) CoAP POST with ACK, (c) HTTP POST with full TCP handshake. Calculate the energy per message in microjoules and project battery life for a 1000 mAh battery at one message per minute for each protocol.
+A fuel distributor puts a level sensor on 200 diesel tanks at its stations. Each monitor has its own SIM card and keeps one MQTT connection open to the broker. It publishes one reading every 5 minutes, and the data plan charges USD 0.10 for each MB.
 
-4. **Build a protocol auto-selector.** Write firmware that starts with MQTT as the default protocol. If the MQTT broker is unreachable (three consecutive connection failures), fall back to HTTP POST. If HTTP also fails, buffer readings locally in SPIFFS and retry both protocols every 60 seconds. When MQTT reconnects, replay the buffered readings in order. Log every protocol switch to the serial monitor with the reason and timestamp. This pattern is common in production IoT systems that need to survive infrastructure outages.
+```text title="Exercise 1: one 5-minute interval"
+ 0 s       60   120   180   240   300 s
+ PUBLISH   ping ping  ping  ping  PUBLISH
+ 233 B     84   84    84    84
+```
+
+**Given:**
+- Payload 120 B, topic 28 characters, MQTT QoS 0
+- Each publish travels in one packet and gets one 40-byte TCP acknowledgement back
+- Keep-alive 60 s: when the client has sent nothing for 60 s it sends a PINGREQ (2 B) and the broker answers with a PINGRESP (2 B), each in its own packet
+- The other choice: HTTP with a new TCP connection for each reading, 9 packets in all, 200 B of request headers, the 120 B reading and a 160 B answer
+
+**Find:** the bytes of one 5-minute interval with the 60 s keep-alive, the MB a month for each SIM, and the monthly bill of the fleet with a 60 s keep-alive, with a 600 s keep-alive, and with HTTP.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **One publish.** The rest of the packet is $2 + 28 + 120 = 150$ bytes, more than 127, so the length takes 2 bytes and the fixed header is 3. The PUBLISH is $3 + 2 + 28 + 120 = 153$ B. With its TCP header and the acknowledgement: $153 + 40 + 40 = 233$ B. ✅
+
+2. **The pings.** The publish resets the 60 s timer, so the client pings at 60, 120, 180 and 240 s: 4 pings. Each ping is two packets of $2 + 40 = 42$ B, so 84 B, and $4 \times 84 = 336$ B. ✅
+
+3. **One interval.** $233 + 336 = 569$ B. The pings, which carry no data, are 59 percent of it. ✅
+
+4. **A month.** $30 \times 24 \times 3600 / 300 = 8{,}640$ intervals. With the 60 s keep-alive: $8{,}640 \times 569 = 4.92$ MB a SIM. With a 600 s keep-alive the publishes every 300 s keep the connection alive and no ping is sent: $8{,}640 \times 233 = 2.01$ MB. With HTTP: $9 \times 40 + 200 + 120 + 160 = 840$ B a reading, $8{,}640 \times 840 = 7.26$ MB. ✅
+
+5. **The bill.** For 200 SIMs at USD 0.10 a MB: 60 s keep-alive $4.92 \times 0.10 \times 200 =$ USD 98.3 a month; 600 s keep-alive USD 40.3; HTTP USD 145.2. ✅
+
+6. **Answer and check.** <span data-check="569" data-unit="B" data-tol="0.5" data-label="Bytes in one 5-minute interval, 60 s keep-alive" /> <span data-check="4.92" data-unit="MB" data-label="MB a month for each SIM, 60 s keep-alive" /> <span data-check="98.3" data-unit="USD" data-label="Fleet bill a month, 60 s keep-alive" /> <span data-check="40.3" data-unit="USD" data-label="Fleet bill a month, 600 s keep-alive" /> <span data-check="145.2" data-unit="USD" data-label="Fleet bill a month, HTTP" /> A longer keep-alive also means the broker notices a dead monitor later (1.5 times the keep-alive, 15 minutes here), and some mobile networks close a quiet connection after a few minutes. With a reading every 5 minutes neither matters: the cloud already knows a monitor is lost when a reading is late. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: Battery life against the reporting interval
+
+A water utility monitors the level of a reservoir tank with an ultrasonic sensor and an ESP32 on Wi-Fi. The node sleeps, wakes, joins the network, publishes one reading and sleeps again. The utility wants one battery change a year.
+
+```text title="Exercise 2: current in one interval"
+ mA
+ 110 ┤┌──┐                 ┌──┐
+     ││  │                 │  │
+     ││  │  sleep 0.015 mA │  │
+   0 ┼┘  └─────────────────┘  └──
+      2 s       interval T
+```
+
+**Given:**
+- Battery: two 18650 cells in parallel, 6,000 mAh; plan on 80 percent of it
+- Awake: 2.0 s at 110 mA on average (Wi-Fi join, MQTT connect, publish)
+- Asleep: 0.015 mA for the whole board
+- The cells lose 2 percent of their charge a month on their own (self-discharge)
+- Intervals to compare: 1, 5, 15 and 60 minutes
+
+**Find:** the battery life at a 5-minute interval, the battery life at a 60-minute interval, and the longest interval that still gives one year.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Usable charge.** $0.8 \times 6{,}000 = 4{,}800$ mAh. ✅
+
+2. **Self-discharge as a current.** 2 percent of 6,000 mAh in 720 hours: $120 / 720 = 0.167$ mA, all the time. ✅
+
+3. **Average current at 5 minutes.** Awake: $2.0 \times 110 / 300 = 0.733$ mA. Asleep: $0.015 \times 298 / 300 = 0.015$ mA. With self-discharge: $0.733 + 0.015 + 0.167 = 0.915$ mA. ✅
+
+4. **Life at 5 minutes.** $4{,}800 / 0.915 = 5{,}246$ h, which is 218.6 days. ✅
+
+5. **Life at 60 minutes.** Awake $220 / 3{,}600 = 0.061$ mA, total 0.243 mA, $4{,}800 / 0.243 / 24 = 823.8$ days. At 1 minute it is 52 days, at 15 minutes 469 days. ✅
+
+6. **One year.** A year allows $4{,}800 / 8{,}760 = 0.548$ mA. Take away the sleep and the self-discharge: $0.548 - 0.015 - 0.167 = 0.366$ mA for the wakes, so $T = 220 / 0.366 = 601$ s, about 10 minutes. ✅
+
+7. **Answer and check.** <span data-check="218.6" data-unit="days" data-label="Battery life, 5-minute interval" /> <span data-check="823.8" data-unit="days" data-label="Battery life, 60-minute interval" /> <span data-check="10" data-unit="min" data-tol="0.3" data-label="Longest interval for one year" /> The wake is almost all of the cost, so a shorter wake helps as much as a longer interval: a static IP address and a saved Wi-Fi channel can bring the join down to about 0.6 s, and then a 5-minute interval lasts about 500 days. A tank level that changes over hours does not need a reading every minute. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: A LoRa link to a remote borehole tank
+
+A borehole pump fills a tank 4 km from the farm office. Wi-Fi does not reach it, so the node sends its readings by LoRaWAN to a gateway on the office roof. The node packs its reading in 12 bytes (level, battery, pump state, flow) instead of the 120-byte JSON. The network rules of the region (EU868) allow each node to transmit for at most 1 percent of the time.
+
+```text title="Exercise 3: the radio path"
+ node             4 km              gateway
+ 14 dBm, 2 dBi ~~~~~~~~~~► 5 dBi, 2 dB cable
+                path loss
+                136 dB
+```
+
+**Given:**
+- Bandwidth 125 kHz, coding rate 4/5, 8 preamble symbols, explicit header, CRC on
+- Radio payload: 12 B of data plus 13 B of LoRaWAN header and check, so 25 B
+- Spreading factors to compare: SF7, SF9 and SF12 (at SF11 and SF12 the low data rate setting is on)
+- Transmit power 14 dBm; antenna gains 2 dBi (node) and 5 dBi (gateway); gateway cable loss 2 dB
+- Path loss at 4 km, estimated from a site survey: 136 dB
+- Gateway sensitivity: −125 dBm at SF7, −130 dBm at SF9, −139 dBm at SF12
+- Required fade margin: at least 10 dB
+
+**Find:** the time on air at SF7, SF9 and SF12, the received power, the margin at SF9, and the shortest interval between messages at SF9.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Symbol time.** $T_s = 2^{SF} / 125\,000$: 1.024 ms at SF7, 4.096 ms at SF9, 32.77 ms at SF12. ✅
+
+2. **Payload symbols.** From the LoRa time on air formula,
+
+   $$n = 8 + \left\lceil \frac{8 \cdot 25 - 4\,SF + 28 + 16}{4\,(SF - 2\,DE)} \right\rceil (4 + 1)$$
+
+   with $DE = 1$ only at SF12: $n = 48$ at SF7, 38 at SF9 and 33 at SF12. ✅
+
+3. **Time on air.** The preamble is $8 + 4.25 = 12.25$ symbols. SF7: $(12.25 + 48) \times 1.024 = 61.7$ ms. SF9: $(12.25 + 38) \times 4.096 = 205.8$ ms. SF12: $(12.25 + 33) \times 32.77 = 1{,}482.8$ ms. ✅
+
+4. **Received power.** $14 + 2 - 136 + 5 - 2 = -117$ dBm. ✅
+
+5. **Margins.** SF7: $-117 - (-125) = 8$ dB, too little. SF9: 13 dB. SF12: 22 dB. SF9 is the fastest setting that keeps 10 dB in hand. ✅
+
+6. **Duty cycle.** At 1 percent, each transmission must be followed by 99 times its length of silence, so the interval is at least $100 \times 205.8$ ms = 20.6 s at SF9 (148 s at SF12). A level reading every 15 minutes uses 0.02 percent. ✅
+
+7. **Answer and check.** <span data-check="61.7" data-unit="ms" data-label="Time on air, SF7" /> <span data-check="205.8" data-unit="ms" data-label="Time on air, SF9" /> <span data-check="1482.8" data-unit="ms" data-label="Time on air, SF12" /> <span data-check="-117" data-unit="dBm" data-tol="0.5" data-label="Received power" /> <span data-check="13" data-unit="dB" data-tol="0.5" data-label="Margin at SF9" /> <span data-check="20.6" data-unit="s" data-label="Shortest interval at SF9" /> The 120-byte JSON would not fit at all: the largest payload at SF12 in EU868 is 51 bytes. On LoRa, every byte costs air time and battery, so a node sends packed numbers and the gateway or server turns them back into named fields. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: Vibration on a pump, at the edge or in the cloud
+
+A water company wants to watch the bearings of a booster pump at a remote station, linked by cellular at USD 0.10 a MB. An accelerometer reads three axes at 3,200 samples a second. The pump must stop within 0.5 s when the vibration passes the stop limit.
+
+```text title="Exercise 4: where each job runs"
+ ┌───────────┐  19,200 B/s
+ │ sensor    ├────────┐
+ └───────────┘        ▼
+ ┌──────────────────────────┐
+ │ edge MCU: RMS, FFT, trip │──► relay
+ └────────────┬─────────────┘
+              ▼ 208 B a minute
+ ┌──────────────────────────┐
+ │ cloud: record, alerts    │
+ └──────────────────────────┘
+```
+
+**Given:**
+- Raw data: 3 axes, 2 bytes a sample, 3,200 samples a second for each axis
+- Edge summary once a minute: a 96-byte JSON payload (RMS of each axis, peak, eight band levels) on the same 28-character topic, with its 40-byte TCP header and a 40-byte acknowledgement
+- A cellular round trip to the cloud takes 0.3 to 2 s, and the link is down for some hours each month
+
+**Find:** the raw data rate, the raw MB a month and its bill, the bytes of one edge summary, the edge MB a month and its bill, and where the stop decision must run.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Raw rate.** $3 \times 2 \times 3{,}200 = 19{,}200$ B a second. ✅
+
+2. **Raw month.** $19{,}200 \times 2{,}592{,}000 = 49{,}766$ MB, about 49.8 GB. At USD 0.10 a MB that is USD 4,976.64 a month for one pump. ✅
+
+3. **One summary.** The rest of the packet is $2 + 28 + 96 = 126$ bytes, under 128, so the fixed header is 2 bytes: $2 + 2 + 28 + 96 = 128$ B, plus 80 B of TCP headers: 208 B. ✅
+
+4. **Edge month.** $43{,}200$ summaries a month: $43{,}200 \times 208 = 8.99$ MB, USD 0.90. ✅
+
+5. **The stop decision.** It runs on the edge controller and drives the relay directly. A round trip of up to 2 s already breaks the 0.5 s limit, and when the link is down a cloud decision never arrives. The cloud keeps the record, sends the alert to a person, and compares this pump with the others in the fleet, which the edge controller cannot do alone. ✅
+
+6. **Answer and check.** <span data-check="19200" data-unit="B/s" data-tol="0.5" data-label="Raw data rate" /> <span data-check="49766" data-unit="MB" data-label="Raw data a month" /> <span data-check="4976.64" data-unit="USD" data-label="Raw data bill a month" /> <span data-check="208" data-unit="B" data-tol="0.5" data-label="Bytes of one edge summary" /> <span data-check="0.9" data-unit="USD" data-tol="0.02" data-label="Edge bill a month" /> The edge reduces the data more than 5,000 times. When a summary shows a rising band, the cloud can ask for one second of raw data (19.2 kB) for a person to study. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
