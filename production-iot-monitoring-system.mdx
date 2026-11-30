@@ -1031,7 +1031,9 @@ influx bucket list --org greenhouse
 The 30-day retention policy means InfluxDB automatically deletes data older than 30 days. For long-term storage, you can create a second bucket with longer retention and a downsampling task that writes hourly averages to it.
 
 ```flux title="Downsampling task (optional, for long-term storage)"
-option task = {name: "downsample_hourly", every: 1h}
+// offset: run 1 minute late, so readings that reach the database a few
+// seconds after the hour are still in the window
+option task = {name: "downsample_hourly", every: 1h, offset: 1m}
 
 from(bucket: "sensor_data")
   |> range(start: -1h)
@@ -1957,21 +1959,154 @@ Know its limits before you depend on it. Alerts go to one channel with no second
 <InArticleAd />
 
 
-<Card title="Exercise 1: Add OTA Firmware Updates" icon="pencil">
-Add over-the-air firmware update capability to the ESP32 node. The node should check a firmware HTTP server on each boot (or at a configurable interval) for a newer firmware version. If a new version is available, it should download, verify the SHA-256 hash, and apply the update. Use the ESP-IDF OTA library from [OTA updates and secure boot](/education/embedded-programming-esp32/ota-updates-secure-boot/) in the ESP32 course. Test by deploying a firmware update that changes the publish interval from 30 seconds to 15 seconds, and verify the change takes effect after the OTA completes.
-</Card>
+The exercises use the greenhouse system of this capstone: nodes that publish every 30 s, Node-RED that checks for silent nodes every 60 s with a 5-minute limit, Telegraf writing into InfluxDB, and an optional off-site copy through the bridge.
 
-<Card title="Exercise 2: Add an Edge Gateway with Embedded Linux" icon="pencil">
-Deploy a Raspberry Pi running a custom Yocto or Buildroot image (from the [Embedded Linux](/education/embedded-linux-rpi/) course) as an edge gateway between the sensor nodes and the cloud. The edge gateway should run a local Mosquitto instance that the sensor nodes publish to over the LAN, perform local data aggregation (compute 5-minute averages), forward aggregated data to the off-site broker (reducing cloud bandwidth), cache raw data locally in SQLite for 7 days, and continue operating even when the internet is down. This exercise combines the [Embedded Linux course's](/education/embedded-linux-rpi/) custom image building with the IoT Systems course's broker bridging.
-</Card>
+### Exercise 1: Does the system pay for itself?
 
-<Card title="Exercise 3: Multi-Channel Alert Escalation" icon="pencil">
-Extend the alert system with escalation tiers. A warning alert (humidity low, soil dry) should send a Slack message. If the condition persists for 15 minutes without acknowledgment, escalate to an SMS via Twilio. If it persists for 30 minutes, escalate to a phone call. Implement the escalation logic in Node-RED using flow context to track alert state and timers. Add an acknowledgment endpoint to the Flask API so that a user can acknowledge an alert and stop escalation.
-</Card>
+A tomato grower runs the three-node system in one greenhouse. Twice in recent years the heating failed on a cold night and nobody knew until morning. The grower asks whether the system is worth its cost.
 
-<Card title="Exercise 4: Grafana Provisioning and Infrastructure as Code" icon="pencil">
-Replace the manual Grafana dashboard setup with fully automated provisioning. Create a Grafana provisioning directory with a datasource YAML that configures InfluxDB automatically, and a dashboard JSON that defines all panels programmatically. When `docker compose up` runs for the first time, Grafana should start with the complete dashboard already configured, no manual steps required. Export your current dashboard as JSON, parameterize it with Grafana variables for the node names, and test by tearing down the stack (`docker compose down -v`) and bringing it back up.
-</Card>
+```text title="Exercise 1: money in, money out"
+ avoided loss  1.5 × 0.8 × 6,000 a year
+ first year    570 once + 31 a month
+```
+
+**Given:**
+- A night with a failed heater and no response destroys a crop worth USD 6,000
+- Such failures: 1.5 a year on average
+- With an alert, someone arrives in time in 80 percent of the cases
+- One-off cost: hardware USD 420, installation USD 150
+- Running cost a month: internet USD 5, off-site copy USD 10, two hours of checks at USD 8 an hour
+
+**Find:** the expected loss avoided a year, the running cost a month, the cost of the first year, the net gain in the first year, and the payback time in months.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Avoided loss.** $1.5 \times 0.8 \times 6{,}000 =$ USD 7,200 a year. ✅
+
+2. **Running cost.** $5 + 10 + 2 \times 8 =$ USD 31 a month. ✅
+
+3. **First year.** $420 + 150 + 12 \times 31 =$ USD 942. ✅
+
+4. **Net.** $7{,}200 - 942 =$ USD 6,258 in the first year, USD 6,828 in each later year. ✅
+
+5. **Payback.** Each month avoids USD 600 of expected loss and costs USD 31, so it repays USD 569: $570 / 569 = 1.0$ month. ✅
+
+6. **Answer and check.** <span data-check="7200" data-unit="USD/year" data-tol="0.5" data-label="Loss avoided a year" /> <span data-check="31" data-unit="USD/month" data-tol="0.5" data-label="Running cost a month" /> <span data-check="942" data-unit="USD" data-tol="0.5" data-label="Cost of the first year" /> <span data-check="6258" data-unit="USD" data-tol="0.5" data-label="Net gain in the first year" /> <span data-check="1" data-unit="months" data-tol="0.05" data-label="Payback time" /> The case rests on the 80 percent: an alert pays only when someone acts on it. That is why the alerts lesson spends more care on the rules and the second person than on the channels. With one failure in five years instead of 1.5 a year, the same system still pays in about a year. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: From 3 nodes to 100
+
+The grower adds greenhouses until the system has 100 nodes, each publishing every 30 s on two topics on average, as in the scaling section. Each message carries three fields. Telegraf writes to InfluxDB with `flush_interval = "10s"` and a `metric_batch_size` of 1,000.
+
+```text title="Exercise 2: one write every 10 s"
+ 100 nodes ─► broker ─► Telegraf ─► InfluxDB
+             400/min    batch       6 writes/min
+```
+
+**Given:**
+- 100 nodes, 2 topics each, a message on each topic every 30 s
+- 3 fields a message, so 3 points
+- Telegraf flushes every 10 s (the batch of 1,000 is never full first)
+- About 3 B a point on disk; raw data kept 30 days
+
+**Find:** the messages a minute, the points a second, the points in each write, the writes a minute, and the size of the raw bucket.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Messages.** $100 \times 2 \times 2 = 400$ a minute, 6.67 a second. ✅
+
+2. **Points.** $6.67 \times 3 = 20$ points a second. ✅
+
+3. **One write.** $20 \times 10 = 200$ points every 10 s, well under the batch of 1,000. ✅
+
+4. **Writes.** 6 a minute, against 400 if each message were written alone. ✅
+
+5. **Raw bucket.** $20 \times 86{,}400 \times 30 \times 3 = 155.5$ MB. ✅
+
+6. **Answer and check.** <span data-check="400" data-unit="msg/min" data-tol="0.5" data-label="Messages a minute" /> <span data-check="20" data-unit="points/s" data-tol="0.5" data-label="Points a second" /> <span data-check="200" data-unit="points" data-tol="0.5" data-label="Points in each write" /> <span data-check="6" data-unit="writes/min" data-tol="0.5" data-label="Writes a minute" /> <span data-check="155.5" data-unit="MB" data-label="Raw bucket" /> A Raspberry Pi handles this load; what changes at 100 nodes is the work of people: provisioning, ACL patterns and per-device health, as the scaling section says. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: A valve that waits for the cloud
+
+The greenhouse irrigation valve opens at 06:00 by a scheduled command. In the first design the valve stays open until a second command, "stop", arrives 30 minutes later. One morning the internet link fails at 06:10 and returns at 10:00.
+
+```text title="Exercise 3: valve open time"
+ 06:00 open   06:30 stop (lost)   10:00 link back
+ ├─── 30 min ──┤
+ ├────────────── 4 h ──────────────┤
+```
+
+**Given:**
+- Flow through the valve 12 L a minute
+- Water price USD 1.50 a cubic metre
+- The scheduled action of the alerts lesson sends `duration_minutes: 30` with the command; a valve controller that honours it closes by itself
+- The stop command reaches the valve when the link returns at 10:00
+
+**Find:** the water used in the planned 30 minutes, the water used when the valve waits for the stop command, and the cost of each.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Planned.** $12 \times 30 = 360$ L, $0.36 \times 1.50 =$ USD 0.54. ✅
+
+2. **Waiting for the cloud.** Open from 06:00 to 10:00: $12 \times 240 = 2{,}880$ L, USD 4.32, and four hours of water on plants that needed thirty minutes. ✅
+
+3. **The design.** The controller starts its own 30-minute timer when the command arrives and closes the valve when it ends, with or without the network. The cloud decides the schedule, records that the valve opened and closed, and tells a person if the controller did not confirm. That is the split of the whole course: the loop that must work stays local; the cloud does what one controller cannot. ✅
+
+4. **Answer and check.** <span data-check="360" data-unit="L" data-tol="0.5" data-label="Water in the planned 30 minutes" /> <span data-check="2880" data-unit="L" data-tol="0.5" data-label="Water while waiting for the stop" /> <span data-check="0.54" data-unit="USD" data-tol="0.01" data-label="Cost, planned" /> <span data-check="4.32" data-unit="USD" data-tol="0.01" data-label="Cost, waiting for the stop" /> The money is small; a flooded bench or a dry crop, if the valve had stuck closed instead, is not. Every command that starts something should carry its own end. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: How soon does anyone know?
+
+Node 2 of the greenhouse loses power. Later, on another night, the Raspberry Pi itself stops, and with it Node-RED. The grower wants to know how long each failure stays unseen.
+
+```text title="Exercise 4: two watchers"
+ Node-RED  watches the nodes (5 min, check 60 s)
+ off-site  watches the Pi (3 heartbeats of 60 s)
+```
+
+**Given:**
+- Nodes publish every 30 s; Node-RED checks every 60 s and fires when a node has been silent for more than 300 s
+- Instead of the 10 minutes of the monitoring-the-monitor section, the Pi publishes a heartbeat every 60 s through the bridge, and the off-site broker or service fires when no heartbeat has arrived for 180 s
+- The last message of a node, or the last heartbeat of the Pi, can come any time in the interval before the failure
+
+**Find:** the earliest and the latest time from the node's failure to the Node-RED alert, and the earliest and the latest time from the Pi's failure to the off-site alert.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Node, earliest.** The last message came 30 s before the failure, so the 300 s are over 270 s after it, and a check may fall at that moment: 270 s. ✅
+
+2. **Node, latest.** The last message came at the failure, the 300 s end at 300 s, and the next check can come up to 60 s later: 360 s. ✅
+
+3. **Pi, earliest and latest.** The last heartbeat came 0 to 60 s before the failure, so the 180 s end 120 to 180 s after it. ✅
+
+4. **Why two watchers.** Node-RED cannot report its own death, just as a node cannot. Only something outside the site can see that the whole site is silent, and that is the strongest reason for the off-site copy. ✅
+
+5. **Answer and check.** <span data-check="270" data-unit="s" data-tol="0.5" data-label="Node failure to alert, earliest" /> <span data-check="360" data-unit="s" data-tol="0.5" data-label="Node failure to alert, latest" /> <span data-check="120" data-unit="s" data-tol="0.5" data-label="Pi failure to off-site alert, earliest" /> <span data-check="180" data-unit="s" data-tol="0.5" data-label="Pi failure to off-site alert, latest" /> Six minutes is fine for a greenhouse that warms over an hour; for a faster process, shorten the publish interval and the limit together, and check the false alerts again. ✅
+
+</Steps>
+
+</details>
 
 <IoTSystemsComments />
 
