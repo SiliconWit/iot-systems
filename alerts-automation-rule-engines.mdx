@@ -1355,63 +1355,158 @@ For this course, start with the Python engine, which you can read and test line 
 <InArticleAd />
 
 
-### Exercise 1: Multi-Channel Alert System
+The exercises use the rule format and the patterns of this lesson: a threshold with `sustained_seconds` and `cooldown_seconds`, hysteresis with a trigger and a reset limit, and inactivity rules. In each one the protection of the plant (the thermostat, the trip) stays in the local controller; the alert exists to tell a person.
 
-Build a complete alert system using the Python engine from this lesson.
+### Exercise 1: A cold-room limit that leaves time to act
 
-**Requirements:**
-- Define at least 3 rules in `rules.json`: one threshold alert, one rate-of-change alert, and one inactivity alert
-- Implement at least 2 notification channels (pick from email, Discord, Slack, Telegram)
-- Test with simulated sensor data using `mosquitto_pub`
-- Add hysteresis to your threshold alert so it does not flap when the value hovers near the boundary
+A pharmacy cold room holds vaccines between 2 and 8 °C. Its thermostat keeps the air between 2 and 4 °C. If the compressor stops, the air warms 0.1 °C a minute. The alert rule on the air temperature needs `sustained_seconds` of 5 minutes, so that the door does not set it off.
 
-**Deliverables:**
-- Your `rules.json` file
-- Terminal output that shows the duration and the cooldown at work
+```text title="Exercise 1: a long door opening"
+ °C
+ 5.5 ┤      ╱╲
+ 4.3 ┤ - - ╱- -╲- - - - limit
+ 4.0 ┼───╱      ╲────
+     0   0.6  3     7 min
+```
 
-### Exercise 2: Node-RED Automation with Actuator Control
+**Given:**
+- Damage limit 8 °C; warming 0.1 °C a minute after a compressor stop
+- Technician to arrive and act: 30 min; the SMS and its confirmation: 2 min; `sustained_seconds` 300
+- A long door opening, starting at 4.0 °C: the air rises 0.5 °C a minute for 3 minutes, then falls 0.3 °C a minute
 
-Build a Node-RED flow that monitors two sensors and controls two actuators.
+**Find:** the highest limit that leaves time to act, the peak of the door opening, and how long the air stays above that limit during it.
 
-**Requirements:**
-- Subscribe to `sensors/greenhouse/temperature` and `sensors/greenhouse/soil_moisture`
-- If temperature exceeds 35 C, publish a command to `actuators/greenhouse/fan` to turn on the fan
-- If soil moisture drops below 30%, publish a command to `actuators/greenhouse/irrigation` to start watering for 10 minutes
-- Add a **delay** node to rate-limit irrigation commands (no more than once per hour)
-- Send a summary notification to Slack or Discord whenever any actuator state changes
+<details>
+<summary>**Solution**</summary>
 
-**Deliverables:**
-- Your exported Node-RED flow JSON
-- Debug sidebar output with messages on both paths
+<Steps>
 
-### Exercise 3: Alerts on SiliconWit.io
+1. **Time budget.** $30 + 5 + 2 = 37$ minutes from the limit to a person at the room. ✅
 
-This exercise needs a SiliconWit.io device; without one, build the same three rules in your Python engine or in Node-RED. Set up alerts on SiliconWit.io for your sensor data.
+2. **The limit.** $8 - 0.1 \times 37 = 4.3$ °C, only 0.3 °C above the top of the normal band. ✅
 
-**Requirements:**
-- Create a threshold alert for temperature (above 35 C, sustained 30 seconds, cooldown 5 minutes)
-- Create an inactivity alert (no data for 10 minutes)
-- Send the alert to at least two channels, for example SMS and Telegram, or email and a webhook
-- Test by publishing data above the threshold and by stopping your device to trigger inactivity
+3. **The door.** Peak $4.0 + 3 \times 0.5 = 5.5$ °C. ✅
 
-**Deliverables:**
-- Screenshot of the notification in your webhook channel
-- Short comparison: what was easier or harder than the Python engine?
+4. **Time above 4.3 °C.** It passes 4.3 at $0.3 / 0.5 = 0.6$ min and falls back at $3 + (5.5 - 4.3) / 0.3 = 7.0$ min: 6.4 minutes, longer than the 5-minute confirmation. The rule fires on every long door opening, and staff learn to ignore it. ✅
 
-### Exercise 4: Grafana Alert with Escalation
+5. **The fix.** A longer `sustained_seconds` lowers the limit again, so the two cannot both be met on the air. Put the alert on a probe in a small bottle of glycol, which follows the temperature of the stock: it hardly moves while the door is open, but it lags a real failure, so count its lag in the time budget. ✅
 
-Create a Grafana alert rule and simulate an escalation workflow.
+6. **Answer and check.** <span data-check="4.3" data-unit="°C" data-tol="0.02" data-label="Highest limit" /> <span data-check="5.5" data-unit="°C" data-tol="0.02" data-label="Peak of the door opening" /> <span data-check="6.4" data-unit="min" data-label="Time above the limit" /> An alert at 7.5 °C would never fire on the door, and would always come too late. ✅
 
-**Requirements:**
-- Add an alert rule to one of your Grafana dashboard panels
-- Configure two contact points: a Slack/Discord webhook for the initial alert and an email for escalation
-- Set the alert to fire after 30 seconds of sustained condition
-- Set a second alert rule on the same panel with a higher threshold (e.g., 40 C) that triggers the email escalation contact point
-- Document the difference between Grafana's "for" duration and the Python engine's `sustained_seconds`
+</Steps>
 
-**Deliverables:**
-- Screenshot of both notifications (webhook and email) during the test
-- A written comparison of Grafana's alert states (Pending, Firing, Resolved) with the state kept by the Python engine
+</details>
+
+### Exercise 2: A greenhouse that hovers at the limit
+
+A greenhouse vent fan starts at 35 °C. On a hot afternoon the air stays near the limit, and the alert engine receives these readings every 30 s for 10 minutes:
+
+`34.6, 34.9, 35.2, 34.8, 35.3, 35.1, 34.7, 35.4, 34.9, 35.2, 35.6, 35.3, 34.8, 35.1, 34.6, 34.2, 33.8, 33.4, 32.9, 32.6, 32.4`
+
+```text title="Exercise 2: three rules"
+ A: > 35, no confirmation, no cooldown
+ B: > 35 for 30 s, cooldown 300 s
+ C: hysteresis, start > 35, clear < 33
+```
+
+**Given:**
+- The 21 readings above, the first at 0 s
+- Rule A fires on each crossing above 35 °C
+- Rule B fires when two readings in a row are above 35 °C (30 s), at most once in 300 s
+- Rule C is the `HysteresisAlert(35.0, 33.0)` of the lesson
+
+**Find:** the number of alerts from rule A, the time of rule B's alert, and the times at which rule C starts and clears its alert.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Rule A.** Readings 3, 5, 8, 10 and 14 each cross above 35 °C after a reading at or below it: 5 alerts in 10 minutes. ✅
+
+2. **Rule B.** Readings 5 and 6 (35.3 and 35.1) are the first two in a row above 35: one alert at 150 s. The next pair (readings 10 to 12) comes at 300 s, inside the cooldown, so no second alert. ✅
+
+3. **Rule C.** It starts at reading 3, 60 s (35.2), and stays active through the dips to 34.7 and 34.6; it clears at reading 19, 540 s (32.9), the first value below 33. ✅
+
+4. **What each tells a person.** A sends five messages for one hot spell. B sends one, but never says the spell is over. C sends one start and one clear, which is what the grower wants to know. ✅
+
+5. **Answer and check.** <span data-check="5" data-unit="alerts" data-tol="0.5" data-label="Alerts from rule A" /> <span data-check="150" data-unit="s" data-tol="0.5" data-label="Time of rule B's alert" /> <span data-check="60" data-unit="s" data-tol="0.5" data-label="Rule C starts" /> <span data-check="540" data-unit="s" data-tol="0.5" data-label="Rule C clears" /> The vent fan itself is switched by the greenhouse controller with its own band; these rules only decide how often a person's phone rings. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: The offline alert that cries wolf
+
+A farm has 200 soil-moisture nodes that publish every 60 s over Wi-Fi. About 2 percent of the messages are lost on the way, each loss independent of the others. An inactivity rule fires when a node has been silent for $N$ intervals. The farm manager accepts at most one false offline alert a month from the whole farm.
+
+```text title="Exercise 3: N lost messages in a row"
+ sent:     ✓ ✓ ✗ ✗ ✗ ✓ ✓
+ silent:       1 2 3
+ rule N=3:         fires (falsely)
+```
+
+**Given:**
+- 200 nodes, 1,440 messages a day each
+- Loss probability 0.02 for each message
+- A false alert happens when $N$ messages in a row are lost; expected number a day for the farm: $1{,}440 \times 200 \times 0.98 \times 0.02^N$
+- A month is 30 days
+
+**Find:** the false alerts a month for $N = 3$ and $N = 4$, the smallest $N$ that meets the target, and the time a real failure then takes to report.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **N = 3.** $1{,}440 \times 200 \times 0.98 \times 0.02^3 = 2.26$ a day, 67.7 a month. ✅
+
+2. **N = 4.** 0.045 a day, 1.35 a month: still over the target. ✅
+
+3. **N = 5.** 0.027 a month, about one false alert in three years. N = 5 is the smallest that meets the target. ✅
+
+4. **Time to report.** $5 \times 60 = 300$ s, 5 minutes after the last message. The lesson's rule waits 600 s, which is safer still and costs 5 more minutes. ✅
+
+5. **Answer and check.** <span data-check="67.7" data-unit="per month" data-label="False alerts a month, N = 3" /> <span data-check="1.35" data-unit="per month" data-label="False alerts a month, N = 4" /> <span data-check="5" data-tol="0.5" data-label="Smallest N" /> <span data-check="300" data-unit="s" data-tol="0.5" data-label="Time to report a real failure" /> Only the server can raise this alert: a node that has lost power cannot say so. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: One power cut, 480 text messages
+
+A dairy has 40 monitoring nodes in one milking parlour building, on one power supply. Each node has the lesson's inactivity rule, which sends an SMS to two people and a Slack message, with a cooldown of 1,800 s. One night the building loses power for 3 hours.
+
+```text title="Exercise 4: per node or per site"
+ per node: 40 rules × 2 SMS, every 30 min
+ per site: 1 rule  × 2 SMS, every 30 min
+```
+
+**Given:**
+- 40 nodes, all silent for 3 hours; the rule repeats after each 1,800 s cooldown, so 6 rounds
+- SMS price USD 0.05 each
+- The other choice: one site rule, "more than half of the nodes in the building are silent", with the same channels and cooldown
+
+**Find:** the SMS messages and their cost with one rule for each node, and with the site rule.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Rounds.** $3 \times 3{,}600 / 1{,}800 = 6$. ✅
+
+2. **Per node.** $40 \times 2 \times 6 = 480$ SMS, $480 \times 0.05 =$ USD 24.00, and 240 Slack messages for one fact. ✅
+
+3. **Per site.** $1 \times 2 \times 6 = 12$ SMS, USD 0.60. The message says what happened: "Parlour building: 40 of 40 nodes silent since 01:12, probably power." ✅
+
+4. **Why it matters more than the money.** After a night of 480 messages, people mute the channel, and the next real alert is not read. Group alerts by what failed (the site, the power, the network) before you send them. ✅
+
+5. **Answer and check.** <span data-check="480" data-unit="SMS" data-tol="0.5" data-label="SMS with one rule per node" /> <span data-check="24" data-unit="USD" data-tol="0.01" data-label="Cost with one rule per node" /> <span data-check="12" data-unit="SMS" data-tol="0.5" data-label="SMS with the site rule" /> <span data-check="0.6" data-unit="USD" data-tol="0.01" data-label="Cost with the site rule" /> Keep the per-node rule, but let it send only when its site is not already silent, so one failed node in a healthy building is still reported. ✅
+
+</Steps>
+
+</details>
 
 ---
 
