@@ -130,7 +130,7 @@ The second drawing shows the local services that use the readings. The Flask API
 </CardGrid>
 
 :::tip[Instrument it]
-Placement decides whether the readings are real. Put a capacitive soil moisture probe (not a resistive one, it corrodes) in the root zone, away from the dripper, so that it reads the bed and not the last watering. Keep air temperature and humidity at the height of the leaves, in a small shield, shaded from the sun and clear of vents. Good, cheap parts: an SHT31 or BME280 for temperature and humidity, a BH1750 for light in lux (far better than a bare LDR), and an SCD41 if you want true CO2. An [ESP32](/education/sensor-actuator-interfacing-stm32/) reads them all over I2C. The node itself can water when the bed dries and vent when the air overheats, with its own limits in its firmware, while it [streams](/education/iot-systems/) the readings to the broker, and through it to the Grafana dashboard, for oversight.
+Placement decides whether the readings are real. Put a capacitive soil moisture probe (not a resistive one, which corrodes) in the root zone, away from the dripper, so it reads the bed and not the last watering, and keep an SHT31 or BME280 at leaf height in a small shield, shaded from the sun and clear of vents. Add a BH1750 for light in lux and an SCD41 if you want true CO2, all on the ESP32's I2C bus. The node itself waters when the bed dries and vents when the air overheats, with its limits in its firmware, while it sends the readings to your broker and Grafana for oversight; the [greenhouse node](/build/greenhouse-node/) build is this capstone as a finished device, and [siliconwit.io](https://siliconwit.io), our monitoring service, can keep the record if you would rather not run the stack.
 :::
 
 ## MQTT Topic Hierarchy
