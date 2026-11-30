@@ -1662,9 +1662,9 @@ A pump-station operator runs 500 monitored pumps. Its maintenance app wants to k
 
 A cold-chain platform sends `device_offline` events to your receiver. While you test, you compute the signature yourself to compare it with the header. The platform retries an event that gets no 2xx answer after waits of 1, 5, 25 and 125 minutes.
 
-```text title="Exercise 3: the header"
- X-Webhook-Signature: sha256=<64 hex digits>
-                             0fa30fd3 ...
+```text title="Exercise 3: when the platform tries again"
+ send  retry  retry  retry  retry
+ 0     1      6      31     156 min
 ```
 
 **Given:**
