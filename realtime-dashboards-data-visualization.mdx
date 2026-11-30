@@ -1363,13 +1363,161 @@ Follow one sensor reading through the whole chain to check that every part works
 <InArticleAd />
 
 
-1. **Build a multi-device dashboard.** Set up the TIG stack and create a Grafana dashboard with a template variable for device selection. Publish data from at least two simulated devices (use `mosquitto_pub` with different device names in the topic, e.g., `sensors/esp32-01/bme280` and `sensors/esp32-02/bme280`). Create a time series panel that shows temperature from the selected device, a gauge showing the latest humidity, and a table with the last 10 readings. Verify that switching the device dropdown updates all panels.
+The exercises use the pipeline of this lesson: Telegraf stores every MQTT message in the `iot_sensors` bucket (30 days), a task writes 5-minute values to `iot_sensors_weekly` (1 year), and Grafana asks InfluxDB again at each refresh. A point is one value of one field at one time.
 
-2. **Implement a downsampling pipeline.** Create a second InfluxDB bucket called `iot_sensors_weekly` with a 365-day retention policy. Write an InfluxDB task (using the Flux task syntax shown in this lesson) that runs every 10 minutes, computes 5-minute averages of temperature and humidity, and writes the results to the weekly bucket. Add a second time series panel to your Grafana dashboard that queries the weekly bucket and shows 7-day trends. Compare the detail level between the raw and downsampled data.
+### Exercise 1: Disk space for a year of cold-room data
 
-3. **Build the Chart.js dashboard and add a pressure chart.** Set up the Chart.js dashboard from this lesson and extend it with a third chart for pressure data. Add color-coded stat cards that turn red when temperature exceeds 40 C or humidity drops below 20%. Implement a "last updated" timestamp display that shows how many seconds ago the last MQTT message arrived. Serve the dashboard from a Raspberry Pi and verify it works on a phone browser over your local network.
+A cold store has 120 loggers. Each sends four fields every 10 s: air temperature, product probe temperature, humidity and door state. The server has a 20 GB disk for the database, and the quality team wants five years of history.
 
-4. **Optional: compare Grafana with a managed service.** If you have a SiliconWit.io device, configure your ESP32 (or simulated publisher) to publish to both your local Mosquitto broker and SiliconWit.io's MQTT endpoint simultaneously. Open both dashboards side by side: your self-hosted Grafana and the SiliconWit.io web interface. Document the differences in setup time, data latency, available panel types, and export options. Write a brief comparison table summarizing when you would choose each approach for a real project.
+```text title="Exercise 1: three buckets"
+ iot_sensors          30 days   every 10 s
+ iot_sensors_weekly   1 year    5 min, mean + max
+ iot_sensors_archive  forever   1 hour
+```
+
+**Given:**
+- 120 loggers, 4 fields, one point per field every 10 s
+- About 3 B a point on disk after InfluxDB's compression
+- The weekly bucket keeps both the mean and the maximum of each 5-minute window (two points)
+- The archive keeps one mean an hour
+
+**Find:** the points a day for one field, the size of the raw bucket, the size of the weekly bucket, the archive's growth a year, and the size of the raw data if it were kept for a year.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Points a day.** $86{,}400 / 10 = 8{,}640$ for each field. ✅
+
+2. **Raw bucket.** $120 \times 4 \times 8{,}640 \times 30 = 124.4$ million points, $\times\,3$ B = 373.2 MB. ✅
+
+3. **Weekly bucket.** 288 windows a day, two points each: $120 \times 4 \times 288 \times 2 \times 365 = 100.9$ million points, 302.7 MB. ✅
+
+4. **Archive.** $120 \times 4 \times 24 \times 365 = 4.2$ million points a year, 12.6 MB a year: five years is 63 MB. ✅
+
+5. **Raw for a year.** $120 \times 4 \times 8{,}640 \times 365 = 1.51$ billion points, 4.54 GB. It fits the disk too, but every query over a month reads 30 times more points than it needs. ✅
+
+6. **Answer and check.** <span data-check="8640" data-unit="points" data-tol="0.5" data-label="Points a day for one field" /> <span data-check="373.2" data-unit="MB" data-label="Raw bucket" /> <span data-check="302.7" data-unit="MB" data-label="Weekly bucket" /> <span data-check="12.6" data-unit="MB/year" data-label="Archive growth" /> <span data-check="4.54" data-unit="GB" data-label="Raw data kept for a year" /> All three buckets together stay under 0.7 GB in the first year. The weekly bucket keeps the maximum because a cold-chain audit asks for the warmest moment, not the average one. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 2: The door that the average hides
+
+The same cold room is held at 4 °C. A worker leaves the door open for 60 s, and the air logger reads 9 °C six times in a row. The alarm limit is 8 °C. One dashboard plots 5-minute means, another plots 1-hour means.
+
+```text title="Exercise 2: air temperature"
+ °C
+  9 ┤        ┌┐
+  8 ┤ - - - -││- - - - - - limit
+  4 ┼────────┘└──────────────
+    0       2  3          5 min
+```
+
+**Given:**
+- 30 readings in each 5-minute window, 360 in each hour
+- In the window with the open door: 24 readings of 4 °C and 6 readings of 9 °C
+- The rest of the hour: 4 °C
+
+**Find:** the 5-minute mean of that window, the 1-hour mean, and the 5-minute maximum.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **5-minute mean.** $(24 \times 4 + 6 \times 9) / 30 = 150 / 30 = 5.0$ °C, under the limit. ✅
+
+2. **1-hour mean.** $(354 \times 4 + 6 \times 9) / 360 = 4.08$ °C: on that chart the door was never opened. ✅
+
+3. **5-minute maximum.** 9 °C, over the limit, in the right window. ✅
+
+4. **The query.** Plot both, so the line shows the trend and the maximum shows the event:
+
+   ```flux
+   |> aggregateWindow(every: 5m, fn: max, createEmpty: false)
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="5" data-unit="°C" data-tol="0.05" data-label="5-minute mean" /> <span data-check="4.08" data-unit="°C" data-label="1-hour mean" /> <span data-check="9" data-unit="°C" data-tol="0.05" data-label="5-minute maximum" /> The alarm itself must not depend on any chart: the alert engine or the logger compares each reading with the limit as it arrives. A chart is for the person who asks what happened. ✅
+
+</Steps>
+
+</details>
+
+### Exercise 3: Tags that fill the index
+
+In this lesson Telegraf takes the tags from the topic (the device name) and stores the numbers of the JSON as fields; a JSON key listed in `tag_keys` becomes a tag instead. InfluxDB keeps one series for each measurement, set of tag values and field, and keeps an index of all series in memory. A new team member makes two changes to the cold store's configuration.
+
+```text title="Exercise 3: series = tag values × fields"
+ device (120) × fields (4)          480
+ device × rssi (66 values) × 3   23,760
+ device × ts (new each 10 s) × 4  4.1 M a day
+```
+
+**Given:**
+- 120 devices; fields as in Exercise 1
+- Change A: `tag_keys = ["rssi"]`, so the Wi-Fi signal strength becomes a tag; it takes 66 different values (−30 to −95 dBm); the other 3 fields stay fields
+- Change B: `ts` is added to `tag_keys`, a new value every 10 s
+
+**Find:** the number of series as designed, with change A, and the new series a day with change B.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **As designed.** Device is the only tag that varies: $120 \times 4 = 480$ series. ✅
+
+2. **Change A.** Each device can show every `rssi` value: $120 \times 66 \times 3 = 23{,}760$ series, 50 times more, each with only a few points. ✅
+
+3. **Change B.** Each reading is a new tag value: $120 \times 8{,}640 \times 4 = 4{,}147{,}200$ new series a day. The index grows each day until the server runs out of memory, and every query slows down. ✅
+
+4. **The fix.** Remove both from `tag_keys`. Tags name a thing (device, site, sensor type) and here they already come from the topic; every measured value, `rssi` included, stays a field. ✅
+
+5. **Answer and check.** <span data-check="480" data-unit="series" data-tol="0.5" data-label="Series as designed" /> <span data-check="23760" data-unit="series" data-tol="0.5" data-label="Series with rssi as a tag" /> <span data-check="4147200" data-unit="series/day" data-label="New series a day with ts as a tag" /> The test is the lesson's rule of thumb: you filter by a tag, you plot a field. Nobody filters by "signal exactly −67 dBm". ✅
+
+</Steps>
+
+</details>
+
+### Exercise 4: Six screens that refresh every 5 seconds
+
+The control room of a water utility shows the same Grafana dashboard on six screens. It has 8 time series panels, each showing 24 hours of one value at 10 s resolution. The database server is a small computer that also runs the broker.
+
+```text title="Exercise 4: refresh load"
+ 6 screens × 8 panels = 48 queries
+ refresh 5 s  ──► 9.6 queries a second
+ refresh 30 s ──► 1.6 queries a second
+```
+
+**Given:**
+- 6 screens, 8 panels, each panel one query
+- A 24-hour query on the raw bucket reads 8,640 points; on the 5-minute bucket, 288
+- The data arrives every 10 s
+
+**Find:** the queries a second and the points read a second with a 5 s refresh on raw data, the points read a second with a 30 s refresh on the 5-minute bucket, and the share of the 5 s refreshes that can show nothing new.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Queries.** $6 \times 8 / 5 = 9.6$ a second. ✅
+
+2. **Points read.** $9.6 \times 8{,}640 = 82{,}944$ points a second, mostly the same points again. ✅
+
+3. **The lighter setting.** $48 / 30 = 1.6$ queries a second on the 5-minute bucket: $1.6 \times 288 = 460.8$ points a second, 180 times less. ✅
+
+4. **Wasted refreshes.** Data arrives every 10 s, so at most one refresh in two finds a new point: 50 percent of the 5 s refreshes show nothing new. On a 24-hour chart, one new point is a fraction of a pixel anyway. ✅
+
+5. **Answer and check.** <span data-check="9.6" data-unit="queries/s" data-label="Queries a second, 5 s refresh" /> <span data-check="82944" data-unit="points/s" data-label="Points read a second, raw" /> <span data-check="460.8" data-unit="points/s" data-label="Points read a second, 5-minute bucket" /> <span data-check="50" data-unit="%" data-tol="1" data-label="Refreshes with nothing new" /> Keep one small "now" row of stat panels on a fast refresh and a short range (the last 30 s, so a silent logger shows "No data" instead of its last value), and let the history panels refresh slowly from the downsampled bucket. ✅
+
+</Steps>
+
+</details>
 
 ## Summary
 
