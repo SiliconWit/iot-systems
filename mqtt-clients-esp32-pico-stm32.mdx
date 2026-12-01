@@ -1692,20 +1692,17 @@ The answer is to wait longer after each failure, as you do with a busy telephone
 4. **Add a random part, called jitter,** of 0 to 25% of each delay. Without it, devices that lost the broker at the same instant return at the same instant.
 </Steps>
 
-```text
-  Attempt   Wait before it   Time since the failure
-  ───────   ──────────────   ──────────────────────
-     1           1 s                  1 s
-     2           2 s                  3 s
-     3           4 s                  7 s
-     4           8 s                 15 s
-     5          16 s                 31 s
-     6          32 s                 63 s
-     7          60 s  (limit)       123 s
+| Attempt | Wait before it | Time since the failure |
+|---|---|---|
+| 1 | 1 s | 1 s |
+| 2 | 2 s | 3 s |
+| 3 | 4 s | 7 s |
+| 4 | 8 s | 15 s |
+| 5 | 16 s | 31 s |
+| 6 | 32 s | 63 s |
+| 7 | 60 s (the limit) | 123 s |
 
-  Each wait also gets a random extra (jitter)
-  of up to a quarter of its value.
-```
+Each wait also gets a random extra (jitter) of up to a quarter of its value.
 
 As a formula, with the delays in milliseconds:
 

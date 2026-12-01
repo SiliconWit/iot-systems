@@ -29,20 +29,14 @@ A battery sensor that should last months is empty in days. A mobile data bill is
 
 The three protocols side by side. Each row is explained in the lesson.
 
-```text
-  Protocol Comparison at a Glance
-  ──────────────────────────────────────────
-            MQTT       CoAP       HTTP
-  ────────  ─────      ─────      ─────
-  Transport TCP        UDP        TCP
-  Overhead  2 bytes    4 bytes    ~200 bytes
-            (min hdr)  (min hdr)  (headers)
-  Model     Pub/Sub    Req/Resp   Req/Resp
-  QoS       0, 1, 2    CON/NON    N/A
-  Power     Low        Lowest     High
-  Best for  Streaming  Constrained On-demand
-            telemetry  networks    queries
-```
+| | MQTT | CoAP | HTTP |
+|---|---|---|---|
+| **Transport** | TCP | UDP | TCP |
+| **Smallest header** | 2 bytes | 4 bytes | about 200 bytes of headers |
+| **Model** | Publish and subscribe | Request and response | Request and response |
+| **Delivery options** | QoS 0, 1 or 2 | Confirmable or non-confirmable | None of its own (TCP retries) |
+| **Power** | Low | Lowest | High |
+| **Best for** | Streaming telemetry | Constrained networks | On-demand queries |
 
 ## What We Are Building
 
