@@ -200,6 +200,7 @@ log_type all
 connection siliconwit-bridge
 address mqtt.siliconwit.io:8883
 bridge_cafile /mosquitto/certs/siliconwit-ca.crt
+remote_clientid YOUR_DEVICE_ID
 remote_username YOUR_DEVICE_ID
 remote_password YOUR_SILICONWIT_TOKEN
 # SiliconWit.io takes telemetry as JSON on d/<device id>/t, one device
@@ -1922,9 +1923,9 @@ At 1,000 nodes, the single Mosquitto instance may become a bottleneck. MQTT brid
 | Broker | Raspberry Pi (free) | Single VM (10 USD a month) | 3-node cluster (90 USD a month) |
 | InfluxDB | Same Pi | Dedicated VM (20 USD a month) | Dedicated server (80 USD a month or more) |
 | Grafana | Same Pi | Same VM | Its own small VM (10 USD a month) |
-| Off-site copy (optional) | Second broker on a small VM, or a SiliconWit.io plan | A plan billed per device, or your own VM | Your own cluster, or an enterprise plan |
+| Off-site copy (optional) | Second broker on a small VM, or a SiliconWit.io plan | A larger SiliconWit.io plan, or your own VM | Your own cluster, or an enterprise plan |
 | Total infra | about 0 USD a month | about 30 USD a month | 180 USD a month or more |
-| Hosted instead | SiliconWit.io free plan (3 devices) | A SiliconWit.io plan billed per device | An enterprise plan, with no servers to run |
+| Hosted instead | SiliconWit.io free plan (3 devices) | A SiliconWit.io plan sized to the fleet | A Custom plan, with no servers to run |
 
 These are rough estimates. The same topic plan, Telegraf pipeline and Grafana queries work at each scale, with changes of configuration and no rewrite.
 

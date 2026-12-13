@@ -707,11 +707,12 @@ This section is optional: every later lesson works with the broker you built abo
 |-----------|-------|
 | Host | `mqtt.siliconwit.io` |
 | Port | 8883 (MQTT over TLS) |
-| WebSocket port | 8084 (WSS) |
-| Username | Your device ID (from [siliconwit.io](https://siliconwit.io), Dashboard -> Devices) |
-| Password | Your access token (from [siliconwit.io](https://siliconwit.io), Dashboard -> Devices) |
+| WebSocket | `wss://mqtt.siliconwit.io:8084/mqtt` |
+| Client ID and username | Your Device ID (on [siliconwit.io](https://siliconwit.io), the device's **Settings** tab, **Connection & credentials**) |
+| Password | Your Access Token (same place) |
 | Publish topic | `d/{device_id}/t` (telemetry data) |
 | Subscribe topic | `d/{device_id}/c` (commands from the cloud) |
+| Reply topic | `d/{device_id}/k/{session}` (the device confirms a command, within 30 seconds) |
 | TLS | Required, uses a publicly trusted CA certificate |
 
 ### Testing with Command-Line Tools
@@ -719,7 +720,7 @@ This section is optional: every later lesson works with the broker you built abo
 ```bash title="Publish telemetry to SiliconWit.io"
 mosquitto_pub -h mqtt.siliconwit.io -p 8883 \
   --capath /etc/ssl/certs/ \
-  -u "YOUR_DEVICE_ID" -P "YOUR_ACCESS_TOKEN" \
+  -i "YOUR_DEVICE_ID" -u "YOUR_DEVICE_ID" -P "YOUR_ACCESS_TOKEN" \
   -t "d/YOUR_DEVICE_ID/t" \
   -m '{"temperature": 23.5, "humidity": 61.2}'
 ```
@@ -727,7 +728,7 @@ mosquitto_pub -h mqtt.siliconwit.io -p 8883 \
 ```bash title="Subscribe to commands from SiliconWit.io"
 mosquitto_sub -h mqtt.siliconwit.io -p 8883 \
   --capath /etc/ssl/certs/ \
-  -u "YOUR_DEVICE_ID" -P "YOUR_ACCESS_TOKEN" \
+  -i "YOUR_DEVICE_ID" -u "YOUR_DEVICE_ID" -P "YOUR_ACCESS_TOKEN" \
   -t "d/YOUR_DEVICE_ID/c"
 ```
 
@@ -738,12 +739,12 @@ Because `mqtt.siliconwit.io` uses a certificate signed by a public CA (not self-
 The SiliconWit.io topic structure follows a simple convention:
 
 ```
-d/{device_id}/t     Telemetry: device publishes sensor data here
-d/{device_id}/c     Commands: device subscribes here for remote commands
-d/{device_id}/s     Status: device publishes online/offline status
+d/{device_id}/t             Telemetry: device publishes sensor data here
+d/{device_id}/c             Commands: device subscribes here for remote commands
+d/{device_id}/k/{session}   Reply: device confirms one command here
 ```
 
-The ACL on the SiliconWit.io broker ensures that each device can only access its own topics. Device A cannot read or write to Device B's topics.
+There is no status topic and no last will: the platform marks a device as not reporting when its readings stop. The ACL on the SiliconWit.io broker ensures that each device can only access its own topics. Device A cannot read or write to Device B's topics, and a device that uses any other topic is disconnected.
 
 ## WebSocket Support
 
@@ -796,7 +797,7 @@ client.on("message", (topic, message) => {
 });
 ```
 
-For SiliconWit.io, the WebSocket endpoint is `wss://mqtt.siliconwit.io:8084`. The same device credentials (device ID as username, access token as password) work for both MQTT and WebSocket connections.
+For SiliconWit.io, the WebSocket endpoint is `wss://mqtt.siliconwit.io:8084/mqtt`. The same device credentials (device ID as username, access token as password) work for both MQTT and WebSocket connections.
 
 ## Mosquitto Bridge Configuration
 
@@ -815,6 +816,7 @@ connection siliconwit_bridge
 address mqtt.siliconwit.io:8883
 
 # Authentication
+remote_clientid YOUR_DEVICE_ID
 remote_username YOUR_DEVICE_ID
 remote_password YOUR_ACCESS_TOKEN
 

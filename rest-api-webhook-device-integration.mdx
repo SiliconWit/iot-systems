@@ -841,12 +841,12 @@ This section is optional; the Flask API you built above is the main path of the 
 
 ### API Endpoints
 
-SiliconWit.io exposes two API surfaces:
+SiliconWit.io has two HTTP entry points:
 
-| Base URL | Purpose | Authentication |
+| Address | Purpose | Authentication |
 |----------|---------|----------------|
-| `siliconwit.io/api/` | Device management, dashboard config | Session or API key |
-| `api.siliconwit.io/v1/` | Public data API, integrations | API key (`swk_...` format) |
+| `siliconwit.io/api/devices/ingest` | A device sends readings over HTTPS | The device's Device ID and Access Token |
+| `api.siliconwit.io/v1/` | Your programs read data, send commands and manage webhooks | API key (`swk_...` format), on paid plans |
 
 ### HTTP Data Ingestion
 
@@ -854,11 +854,11 @@ Devices that cannot use MQTT (or need a fallback) can POST sensor data directly 
 
 ```bash title="POST to SiliconWit.io ingest endpoint"
 curl -X POST https://siliconwit.io/api/devices/ingest \
-  -H "Authorization: Bearer swk_YOUR_SILICONWIT_KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "device_id": "esp32-001",
-    "readings": {
+    "device_id": "SWD-XXXXXX",
+    "access_token": "your-access-token",
+    "data": {
       "temperature": 24.3,
       "humidity": 58.7
     }
@@ -870,10 +870,12 @@ This is especially useful for devices behind restrictive firewalls that block MQ
 ### Querying Data
 
 ```bash title="GET historical data from SiliconWit.io"
-curl "https://api.siliconwit.io/v1/devices/esp32-001/data?\
-start=2026-03-10T00:00:00Z&end=2026-03-10T12:00:00Z&limit=500" \
+curl "https://api.siliconwit.io/v1/devices/SWD-XXXXXX/telemetry?\
+from=2026-03-10T00:00:00Z&to=2026-03-10T12:00:00Z&limit=500" \
   -H "Authorization: Bearer swk_YOUR_SILICONWIT_KEY"
 ```
+
+Add `format=csv` to the query to get a spreadsheet file instead of JSON.
 
 You can use your own Flask API, or SiliconWit.io if you took the optional path, for the rest of this lesson. The concepts are identical; only the base URL changes.
 
@@ -1158,43 +1160,37 @@ Flask adds one `INFO:werkzeug` line for each request, left out here. **Check it:
 <InArticleAd />
 
 
-A hosted service sends its own webhook events, and your receiver must know their format. As an example, when you configure webhooks on SiliconWit.io, it sends structured JSON events like these:
+A hosted service sends its own webhook events, and your receiver must know their format. As an example, when you add a webhook on SiliconWit.io (paid plans, under **API & Integrations**, then **Webhooks**), it sends JSON events like these:
 
 ```json title="Device offline event"
 {
-  "event": "device_offline",
-  "alert_id": "swk_alert_8f3a2b1c",
-  "device_id": "esp32-001",
-  "device_name": "Greenhouse Sensor",
-  "timestamp": "2026-03-10T14:30:00Z",
-  "message": "Device missed 3 consecutive heartbeats.",
-  "severity": "warning",
-  "metadata": {
-    "last_seen": "2026-03-10T14:28:30Z",
-    "expected_interval_s": 30
+  "id": "evt_6b0f2c1d9e8a4f7b8c3d2e1f0a9b8c7d",
+  "type": "device.offline",
+  "created": "2026-03-10T14:30:00.000Z",
+  "data": {
+    "device": { "id": "SWD-7K3M9Q", "name": "Greenhouse Sensor" },
+    "state": "not_reporting",
+    "previous_state": "reporting",
+    "last_seen": "2026-03-10T14:28:30Z"
   }
 }
 ```
 
-```json title="Threshold exceeded event"
+```json title="Alert fired event"
 {
-  "event": "threshold_exceeded",
-  "alert_id": "swk_alert_4d7e9f0a",
-  "device_id": "esp32-001",
-  "device_name": "Greenhouse Sensor",
-  "condition": "temperature > 35.0",
-  "current_value": 38.7,
-  "threshold": 35.0,
-  "severity": "critical",
-  "timestamp": "2026-03-10T15:10:00Z",
-  "metadata": {
-    "unit": "celsius",
-    "duration_above_s": 120
+  "id": "evt_1a2b3c4d5e6f708192a3b4c5d6e7f809",
+  "type": "alert.fired",
+  "created": "2026-03-10T15:10:00.000Z",
+  "data": {
+    "alert": { "id": "rule-uuid", "name": "Greenhouse too hot", "severity": "warning", "condition": "temperature = 38.7 (threshold: > 35)" },
+    "event_id": "rule-event-uuid",
+    "device": { "id": "SWD-7K3M9Q", "name": "Greenhouse Sensor" },
+    "reading": { "temperature": 38.7 }
   }
 }
 ```
 
-The `X-Webhook-Signature` header uses the same `sha256=<hex>` format shown in the receiver code. The shared secret is generated when you create the webhook configuration in the SiliconWit.io dashboard.
+The signature differs from the receiver code above. The `X-SiliconWit-Signature` header reads `t=<unix seconds>,v1=<hex>`, where `v1` is the HMAC-SHA256 of the text `<t>.<raw body>` keyed with the webhook's secret (it starts with `whsec_`). Check it on the raw body, and refuse a `t` more than 5 minutes from your clock, so an old call cannot be sent again. The same event can arrive twice, so keep the `X-SiliconWit-Delivery` ids you have handled.
 
 ## Integrating MQTT and REST
 
@@ -1311,7 +1307,9 @@ static const char *TAG = "http_fallback";
 
 /* For SiliconWit.io, use:
  * #define API_URL  "https://siliconwit.io/api/devices/ingest"
- * and add the root CA certificate for TLS.
+ * and add the root CA certificate for TLS. Its body is
+ * {"device_id": ..., "access_token": ..., "data": {...}},
+ * and it answers 200 (not 201) when the reading is stored.
  */
 
 esp_err_t http_post_sensor_data(float temperature, float humidity)

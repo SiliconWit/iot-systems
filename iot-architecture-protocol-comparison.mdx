@@ -288,7 +288,7 @@ const char* MQTT_SERVER   = "192.168.1.100";
 const int   MQTT_PORT     = 1883;
 
 /* Option B (optional): a TLS broker on port 8883, your own Mosquitto
- * or SiliconWit.io (Dashboard -> Devices lists its connection details).
+ * or SiliconWit.io (the device's Settings tab lists its connection details).
  * For TLS you need WiFiClientSecure instead of WiFiClient.
  */
 
@@ -396,11 +396,11 @@ This step is optional; the bench test above needs only your own Mosquitto. The s
 ```cpp title="mqtt_tls_snippet.ino"
 #include <WiFiClientSecure.h>
 
-/* Root CA for mqtt.siliconwit.io (replace with actual cert) */
+/* ISRG Root X1, the Let's Encrypt root that signs mqtt.siliconwit.io */
 const char* root_ca = R"EOF(
 -----BEGIN CERTIFICATE-----
 MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw
-... (paste the full certificate from siliconwit.io) ...
+... (paste the full certificate from letsencrypt.org/certificates) ...
 -----END CERTIFICATE-----
 )EOF";
 
@@ -423,7 +423,7 @@ void mqtt_connect_tls() {
 }
 ```
 
-SiliconWit.io accepts MQTT, CoAP, and HTTP. Connection details, certificates, and API keys are available at [siliconwit.io](https://siliconwit.io) (Dashboard -> Devices). It uses its own topic names (telemetry goes on `d/<device id>/t`), so change `MQTT_TOPIC` as well as the client: a publish on the bench topic is not stored there.
+SiliconWit.io accepts MQTT, CoAP, and HTTP. Connection details are on [siliconwit.io](https://siliconwit.io), in the device's **Settings** tab under **Connection & credentials**. It uses its own topic names (telemetry goes on `d/<device id>/t`), so change `MQTT_TOPIC` as well as the client: a publish on the bench topic is not stored there.
 
 ## CoAP Implementation
 
@@ -1276,11 +1276,11 @@ You do not need this section to finish the lesson. [SiliconWit.io](https://silic
 
 | Protocol | Endpoint | Port | Authentication |
 |----------|----------|------|----------------|
-| MQTT | mqtt.siliconwit.io | 8883 (TLS) | Username + password from dashboard |
-| CoAP | coap.siliconwit.io | 5684 (DTLS) | Token in Uri-Query option |
-| HTTP | api.siliconwit.io | 443 (TLS) | API key in Authorization header |
+| MQTT | mqtt.siliconwit.io | 8883 (TLS) | Device ID as username, Access Token as password |
+| CoAP | mqtt.siliconwit.io | 5683 (UDP, no DTLS) | Device ID and Access Token open a connection; its token goes in the Uri-Query of each request |
+| HTTP | siliconwit.io/api/devices/ingest | 443 (TLS) | Device ID and Access Token in the JSON body, or the token as a Bearer header |
 
-Connection details, certificates, and API keys are on [siliconwit.io](https://siliconwit.io) (Dashboard -> Devices) after you register a device.
+Connection details are in the device's **Settings** tab, under **Connection & credentials**, after you add a device. CoAP here has no encryption, so use it only where the data and the token may be seen on the path; MQTT-SN on port 1885 is the encrypted choice over UDP.
 
 ### Why Multiple Protocols Matter
 
