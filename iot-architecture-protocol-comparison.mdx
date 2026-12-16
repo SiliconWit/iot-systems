@@ -16,6 +16,7 @@ import BionicText from '../../../../components/BionicText.astro';
 import TailwindWrapper from '../../../../components/TailwindWrapper.jsx';
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 import { Card, CardGrid, Badge, Steps, LinkButton, FileTree } from '@astrojs/starlight/components';
+import LessonAudio from '../../../../components/LessonAudio.astro';
 
 <UniversalContentContributors 
   contributors={frontmatter.contributors}
@@ -26,6 +27,8 @@ import { Card, CardGrid, Badge, Steps, LinkButton, FileTree } from '@astrojs/sta
 import IoTSystemsComments from '../../../../components/iot-systems/IoTSystemsComments.astro';
 
 A battery sensor that should last months is empty in days. A mobile data bill is ten times what you planned. Often the cause is the protocol, the set of rules a device uses to send its readings: one protocol wraps a 120-byte reading in 350 bytes of extra text, another in 30 bytes. In this lesson you send the same reading from one ESP32 with three protocols (MQTT, CoAP and HTTP), measure the bytes and the time each one needs, and learn how to choose between them. #IoT #MQTT #Protocols
+
+<LessonAudio src="/media/lesson-audio/iot-systems/iot-architecture-protocol-comparison-2942e1cf.mp3" minutes={4} />
 
 The three protocols side by side. Each row is explained in the lesson.
 
