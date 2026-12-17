@@ -485,6 +485,21 @@ That matters after an outage: readings the device kept in its offline buffer and
 
 The rule of thumb: if you will filter or group by it, make it a tag. If you will plot or aggregate it, make it a field.
 
+### Send What Happened Since the Last Reading
+
+A count is easy to send the wrong way. A people counter, a pump, or a bird feeder camera can send `visits_today`: the total since midnight. On a time series chart that value climbs all day like a staircase and drops to zero at midnight. It cannot be summed over a week, because each visit is counted again in every later reading. A restart that resets the counter looks like a sudden drop.
+
+Send the amount since the last reading instead: `visits: 2` for the last half hour, `run_min: 12` for the last 15 minutes. Now a `sum()` over any window is correct, an average by hour of the day is correct, and a half hour with nothing in it sends a real `0`. Keep a value that only grows, such as an energy meter's kWh register, only when the meter itself gives it, and take differences when you query it.
+
+| The value is | Example | Chart it as |
+|---|---|---|
+| A measurement at one moment | `temp_c: 24.5` | average or line |
+| An amount since the last reading | `visits: 2`, `rain_mm: 0.4` | sum per hour or per day |
+| A register that only grows | `energy_kwh: 18342.1` | difference per hour or per day |
+| On or off | `pump_on: 1` | share of time on |
+
+The same feeder camera made this change on 16 December 2026; the story is in [quiet, or switched off?](/learn/remote-monitoring/bird-feeder-camera/).
+
 ### Retention Policies
 
 A device that reports every 10 seconds makes 8,640 points per value per day, and a disk fills. The retention period controls how long data is kept. A common pattern keeps the raw data for a short time and keeps averages for longer. Replacing raw data with averages is called downsampling.
@@ -850,6 +865,7 @@ The SiliconWit.io dashboard provides:
 - **Exportable reports** in CSV format for analysis in spreadsheets or Python
 - **Device overview** showing online/offline status for all connected devices
 - **Historical data browsing** with adjustable time ranges
+- **Day pattern**: the usual value for each hour of the day with today drawn over it, built from each field's kind (measurement, amount, register or on/off), which the service guesses from the name and the readings and you can set on the Control tab. See [fields that explain themselves](https://docs.siliconwit.io/devices/field-schema/)
 
 ### When to Use Each Approach
 
