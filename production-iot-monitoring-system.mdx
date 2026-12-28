@@ -24,6 +24,7 @@ import { Card, CardGrid, Badge, Steps, LinkButton, FileTree } from '@astrojs/sta
 
 
 import IoTSystemsComments from '../../../../components/iot-systems/IoTSystemsComments.astro';
+import LessonAudio from '../../../../components/LessonAudio.astro';
 
 Parts that each pass their own test often fail when they are joined. A broker that serves three test clients struggles when Telegraf, Node-RED and an API connect as well. A dashboard that looks right with sample data shows nothing when a real payload uses another field name. And the hardest failure to see is a silent one: a node that stops at 03:12 sends no message to say so. In this capstone you join everything from the course into one greenhouse monitoring system with three sensor nodes, live dashboards, Slack alerts and a copy of the data on SiliconWit.io. Then you break it on purpose, to learn which failures it reports, which it recovers from, and which still need a person. #IoT #Production #Capstone
 
@@ -42,6 +43,8 @@ This is what the finished system reports when one node stops:
     ├──► Node-RED: inactivity alert fires
     └──► Slack: "Node 2 offline at 03:12"
 ```
+
+<LessonAudio src="/media/lesson-audio/iot-systems/production-iot-monitoring-system-8c48a4f6.mp3" minutes={4} />
 
 ## System Overview
 

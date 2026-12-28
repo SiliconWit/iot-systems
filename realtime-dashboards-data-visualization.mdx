@@ -24,8 +24,11 @@ import { Card, CardGrid, Badge, Steps, LinkButton, FileTree } from '@astrojs/sta
 
 
 import IoTSystemsComments from '../../../../components/iot-systems/IoTSystemsComments.astro';
+import LessonAudio from '../../../../components/LessonAudio.astro';
 
 A customer says the cold room was too warm last Tuesday at 3 in the morning. Your sensor measured it and published it, and you still cannot answer, because an MQTT broker passes a message on and keeps no history. Without stored readings you cannot show a trend, see a slow drift, or prove what happened. In this lesson you build the missing part with three tools, Telegraf, InfluxDB and Grafana: one collects every reading, one stores it with its time, and one draws charts that a person can read at a glance. You also compare this with a managed service and build a very small web dashboard with Chart.js. #Dashboard #Grafana #DataViz
+
+<LessonAudio src="/media/lesson-audio/iot-systems/realtime-dashboards-data-visualization-585c83fc.mp3" minutes={4} />
 
 ## The MQTT-to-Dashboard Pipeline
 

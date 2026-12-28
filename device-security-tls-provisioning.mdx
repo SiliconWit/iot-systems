@@ -24,8 +24,11 @@ import { Card, CardGrid, Badge, Steps, LinkButton, FileTree } from '@astrojs/sta
 
 
 import IoTSystemsComments from '../../../../components/iot-systems/IoTSystemsComments.astro';
+import LessonAudio from '../../../../components/LessonAudio.astro';
 
 One password is copied from the memory of one stolen sensor. If every device uses that password, the thief can connect as any of them and send false readings, and you cannot tell which messages to trust. Encryption does not prevent this: it protects a message on its way and says nothing about who sent it. This lesson adds what is missing: a certificate for each device, so that the broker knows which device is speaking; a process that gives each device its own identity (provisioning); and signed firmware, so that a device runs only code you approved. #Security #TLS #IoTSecurity
+
+<LessonAudio src="/media/lesson-audio/iot-systems/device-security-tls-provisioning-b2129739.mp3" minutes={4} />
 
 ## The IoT Threat Landscape
 
