@@ -96,7 +96,7 @@ The second drawing shows the local services that use the readings. The Flask API
 
 <CardGrid>
   <Card title="Sensor Node A: ESP32" icon="star">
-    Reads BME280 (temperature, humidity, pressure) and a capacitive soil moisture sensor. Publishes every 30 seconds with QoS 1. Waits longer before each new attempt to reconnect, and keeps up to 60 readings in RAM while offline.
+    Reads BME280 (temperature, humidity, pressure) and a capacitive soil moisture sensor. Publishes every 30 seconds with QoS 1. Tries to reconnect every 10 seconds, and keeps up to 60 readings in RAM while offline.
   </Card>
 
   <Card title="Sensor Node B: Pico W" icon="star">
@@ -280,7 +280,7 @@ mosquitto_passwd -b mosquitto/passwd healthcheck healthcheck
 
 ### ESP32 Node (BME280 + Soil Moisture)
 
-This node reads temperature, humidity, and pressure from a BME280 over I2C, and soil moisture from a capacitive sensor on ADC. It publishes every 30 seconds with QoS 1. If the MQTT connection drops, it keeps readings in a ring buffer and publishes them when the connection returns. Before each new attempt to reconnect it waits twice as long as before, from 1 second up to 60 seconds, so that many nodes do not all call a recovering broker at the same moment.
+This node reads temperature, humidity, and pressure from a BME280 over I2C, and soil moisture from a capacitive sensor on ADC. It publishes every 30 seconds with QoS 1. If the MQTT connection drops, it keeps readings in a ring buffer and publishes them when the connection returns. It tries to reconnect every 10 seconds. For a large fleet, let each wait grow instead, as the other two nodes do, so that many nodes do not all call a recovering broker at the same moment.
 
 Most of the long listing reads the BME280. The parts to study are `buffer_reading`, `flush_buffer` and the MQTT event handler. Notice that the handler only logs a command that arrives: this node does not yet act on one.
 
